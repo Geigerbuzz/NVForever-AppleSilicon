@@ -151,6 +151,7 @@ mod appearance;
 mod script_look;
 mod script_sequences;
 mod ripples;
+mod rain3d;
 mod settings;
 mod iron_sights;
 mod head_bob;
@@ -160,6 +161,7 @@ mod setup;
 mod shadow_probe;
 mod shadow_rate;
 mod shadow_thin;
+mod cloud_shadows;
 mod shafts;
 mod imagespace;
 mod imposters;
@@ -339,6 +341,11 @@ struct Args {
     /// adapters, an interior cell's own image space), for comparisons.
     #[arg(long)]
     no_grade: bool,
+    /// Cloud upgrade: denser, softer cloud layers made from the game's own cloud textures
+    /// (an alpha lift, a second offset draw of each layer and a fog blend at the horizon;
+    /// sky.rs "Cloud upgrade"), off by default. No new art; no preset changes it.
+    #[arg(long)]
+    cloud_upgrade: bool,
     /// Put an image space modifier on the screen, by Editor ID or 0xFormID, for looking
     /// at one outside the scripts that play it: an animated one plays again and again, a
     /// second apart; with `@<seconds>` it is held at that time after its start
@@ -370,6 +377,12 @@ struct Args {
     /// shadow_thin.rs); 0, the default, lets everything cast as far as the shadows reach.
     #[arg(long, default_value_t = shadow_thin::DEFAULT_RATIO)]
     shadow_thin: f32,
+    /// Cloud shadows: coarse, moving patches of shade from the weather's clouds over the
+    /// ground and objects, as strong as the weather's cloud coverage and sunlight
+    /// ("cloud_shadows.rs"; off by default). A screen-space multiply after the
+    /// anti-aliasing and before bloom; it adds a pass only while on.
+    #[arg(long)]
+    cloud_shadows: bool,
     /// Samples per pixel for anti-aliasing: 1 (off), 2, 4 or 8. The cut-out edges of
     /// alpha-tested shapes (plants, fences, hair, grass) are smoothed with it too, like
     /// the game's transparency multisampling; with 1 they are tested per pixel.
@@ -400,6 +413,17 @@ struct Args {
     /// docs/spec-notes/world.md §3 "Texture repeat"]).
     #[arg(long, default_value_t = 256.0)]
     terrain_tile: f32,
+    /// 3-D rain: a volume of rain streaks round the camera with splashes where they land,
+    /// while the weather precipitates (the 3D Rain mod's feature, docs/design/rain3d.md).
+    /// Off by default; with it the weather's precipitation model is not drawn (its
+    /// sounds still are). Test aid: NVF_PLAY_TEST_WEATHER_FX=precip=<model> makes every
+    /// weather precipitate, for a screenshot without a rainy weather.
+    #[arg(long)]
+    rain_3d: bool,
+    /// With --rain-3d: the share of the default density drawn, 0 to 2 (1: 4000 streaks;
+    /// 2: the hard cap of 8000; clamped there).
+    #[arg(long, default_value_t = 1.0, requires = "rain_3d")]
+    rain_3d_density: f32,
     /// Do not draw models whose path contains any of these texts (diagnostics).
     #[arg(long, value_delimiter = ',')]
     hide: Vec<String>,
@@ -438,6 +462,18 @@ struct Args {
     /// Multiplier on every light's brightness (LIGH colour × fade; 1 = as stored).
     #[arg(long, default_value_t = 1.0)]
     light_scale: f32,
+    /// Moonlight: a second directional light from the moon's place, opposite the sun,
+    /// coloured the weather's night "sunlight" and dimmed with the moon's phase and height.
+    /// MoonlightNVSE's feature (Nexus 77683) rebuilt natively; 0 (the default) is off and
+    /// leaves the picture as the original's, and 1 lights a full-moon night as strongly as
+    /// the engine's own night light.
+    #[arg(long, default_value_t = sky::DEFAULT_MOONLIGHT)]
+    moonlight: f32,
+    /// The moon casts shadows too, from one cascade of its own (a shadow pass more while the
+    /// moon shines). With --sun-shadows the sun light already casts from the moon's place by
+    /// night, so this is for runs with the sun's shadows off.
+    #[arg(long)]
+    moonlight_shadows: bool,
     /// Test aid: fly forward at this speed (game units per second).
     #[arg(long, default_value_t = 0.0)]
     auto_fly: f32,
@@ -1205,6 +1241,12 @@ fn main() -> AppExit {
         sky_state.shadow_distance = args.shadow_distance;
     }
     sky_state.grade = !args.no_grade;
+    if !args.moonlight.is_finite() || args.moonlight < 0.0 {
+        return fail(format!("--moonlight {}: expected a strength of 0 or more (0: off)", args.moonlight));
+    }
+    if args.moonlight_shadows && args.moonlight <= 0.0 {
+        return fail("--moonlight-shadows needs --moonlight above 0".into());
+    }
     let mut screen_modifiers = imagespace::ScreenModifiers::default();
     for arg in &args.imod {
         match imagespace::parse_forced(&world, arg) {
@@ -1523,6 +1565,8 @@ fn main() -> AppExit {
     .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
+    // 3-D rain, opt-in: `Rain3dPlugin(None)` adds nothing (`--rain-3d` absent).
+    .add_plugins(rain3d::Rain3dPlugin(args.rain_3d.then_some(args.rain_3d_density)))
     .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times)))
     // The switches the settings page weighs against the INI (`--play` only), for the
     // frame split's start-time decision (perf_overlay/split.rs).
@@ -1551,12 +1595,16 @@ fn main() -> AppExit {
     .add_plugins(draw_distance::DrawDistancePlugin(draw_distance::DrawDistances::new(&args)))
     // Small objects far away cast no sun shadows (shadow_thin.rs).
     .add_plugins(shadow_thin::ShadowThinPlugin(args.shadow_thin))
+    // Cloud shadows on the ground and objects (`--cloud-shadows`, off by default).
+    .add_plugins(cloud_shadows::CloudShadowsPlugin::new(args.cloud_shadows))
     .add_plugins(shadow_rate::ShadowRatePlugin { performance: performance_shadows })
     // Interiors draw the rooms seen through portals only (rooms.rs).
     .add_plugins(rooms::RoomsPlugin { off: args.no_room_culling, planes_off: args.no_occlusion_planes, planes_outdoors: args.occlusion_planes_outdoors })
     .insert_resource(ClearColor(Color::srgb(0.62, 0.72, 0.85)))
+    .insert_resource(sky::CloudUpgrade(args.cloud_upgrade))
     .insert_resource(GlobalAmbientLight { brightness: 600.0, ..default() })
     .insert_resource(sky_state)
+    .insert_resource(sky::Moonlight { factor: args.moonlight, shadows: args.moonlight_shadows })
     .insert_resource(screen_modifiers)
     .insert_resource(fly::AutoFly(args.auto_fly))
     .insert_resource(lod::LodState::new(&world, lod_settings(&args), !args.no_lod && interior.is_none(), lodgen).with_origin(lod_origin))
@@ -1611,6 +1659,8 @@ fn main() -> AppExit {
     .insert_resource(args.clone())
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
+    // The moon light reads the sky after its clock step (sky.rs `drive_moonlight`).
+    .add_systems(Update, sky::drive_moonlight.after(sky::update_sky))
     .add_systems(Update, (fly::fly.run_if(move || play.is_none()), sky::sky_keys.run_if(move || play.is_none()), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys).chain())
     .add_systems(Update, world::note_other_cameras.after(world::stream))
     .add_systems(Update, (cell_buffer::remember, cell_buffer::tell_game).chain().after(world::stream))
