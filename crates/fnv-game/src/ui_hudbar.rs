@@ -133,6 +133,10 @@ pub struct Bar {
     /// The bar was last hidden by trait 0 or 27 (at once): shown again, it is at once too
     /// [design].
     pub instant_hide: bool,
+    /// HudBarSetForceHide's switch: hidden whatever its conditions and HudBarShowBar say
+    /// [hypothesis: the page is not in the export; the observed call `0 0 "a"` answers
+    /// -1, which a bar of that name not being there explains].
+    pub force_hide: bool,
 }
 
 /// What the visibility conditions read from the game, gathered once a frame ([`tick`])
@@ -242,15 +246,17 @@ impl Bar {
             || only_or_not(24, s.aiming)
             || (self.code(25) == 1 && !item_on)
             || only_or_not(26, s.weapon_out);
-        let instant = match self.code(0) {
-            1 => s.menu_mode,
-            2 => !s.menu_mode,
-            _ => false,
-        } || match self.code(27) {
-            1 => !s.first_person,
-            2 => s.first_person,
-            _ => false,
-        };
+        let instant = self.force_hide
+            || match self.code(0) {
+                1 => s.menu_mode,
+                2 => !s.menu_mode,
+                _ => false,
+            }
+            || match self.code(27) {
+                1 => !s.first_person,
+                2 => s.first_person,
+                _ => false,
+            };
         Hidden { gradual, instant }
     }
 
@@ -396,6 +402,9 @@ impl Bar {
 pub struct Bars {
     pub list: Vec<Bar>,
     seq: u32,
+    /// The calls whose shape the wiki export does not give, logged once each rather than
+    /// pretending to understand them (HudBarGetPos) [design].
+    pub unknown_noted: std::collections::BTreeSet<String>,
 }
 
 /// The calling plugin's bar of a name; from the console the first of the name.
@@ -676,6 +685,7 @@ pub(crate) fn call(g: &mut Game, lname: &str, args: &[XVal]) -> Option<Result<XV
                 appearing: true,
                 from: [1.0, 0.0, 0.0],
                 instant_hide: false,
+                force_hide: false,
             };
             g.ui_extra.bars.list.push(bar);
             let i = g.ui_extra.bars.list.len() - 1;
@@ -741,6 +751,37 @@ pub(crate) fn call(g: &mut Game, lname: &str, args: &[XVal]) -> Option<Result<XV
             }
             None => ok(false),
         },
+        // `bar hide name` [catalogue arguments], or `name hide` as most HudBar setters
+        // read. The name is the first string, the switch the second argument (0 in the
+        // observed `0 0 "a"`); 1 when the name is there, -1 when it is not, as observed
+        // [hypothesis: the page is not in the export; a name not there explains -1].
+        "hudbarsetforcehide" => {
+            let named = args.iter().find_map(|a| match a {
+                XVal::Str(s) => Some(s.clone()),
+                _ => None,
+            });
+            let name = named.unwrap_or(name);
+            match find(g, &name) {
+                Some(i) => {
+                    g.ui_extra.bars.list[i].force_hide = num(args, 1) != 0.0;
+                    let h = hidden_now(g, i);
+                    g.ui_extra.bars.list[i].settle(h);
+                    apply(g, i);
+                    ok(true)
+                }
+                None => ok(false),
+            }
+        }
+        // The shape did not compile in the original in any form, and its answer was 0
+        // [observed: docs/spec-notes/ext-unlisted-rest.md §8; hypothesis: it would hand
+        // the position to output variables, as SUP's other position getters do]. Answer 0
+        // and keep no state beyond one log line, rather than invent a shape.
+        "hudbargetpos" => {
+            if g.ui_extra.bars.unknown_noted.insert("HudBarGetPos".into()) {
+                crate::ui_more::emit(g, true, vec!["HudBarGetPos: the original's argument shape is not documented; answering 0".into()]);
+            }
+            zero
+        }
         "hudbargetdebuginfo" | "hudbargetdebuginfoall" => {
             let lines: Vec<String> = if lname == "hudbargetdebuginfo" { found.map(|i| debug_lines(&g.ui_extra.bars.list[i])).unwrap_or_default() } else { g.ui_extra.bars.list.iter().flat_map(debug_lines).collect() };
             crate::ui_more::emit(g, true, lines);
@@ -967,6 +1008,7 @@ mod tests {
             appearing: true,
             from: [1.0, 0.0, 0.0],
             instant_hide: false,
+            force_hide: false,
         }
     }
 
@@ -1016,6 +1058,22 @@ mod tests {
         assert_eq!(hides(&[(0, 2.0)], &calm), INSTANT);
         // A value no page lists hides nothing.
         assert_eq!(hides(&[(22, 3.0), (27, 7.0), (21, 2.0)], &on(|s| s.sneaking = true)), NONE);
+    }
+
+    #[test]
+    fn force_hide_is_an_instant_veto() {
+        let calm = Situation::default();
+        let mut b = bar(&[(41, 1.0), (44, 10.0), (61, 1.0), (64, 10.0)]);
+        assert_eq!(b.hidden_by(&calm, false), NONE);
+        b.force_hide = true;
+        assert_eq!(b.hidden_by(&calm, false), INSTANT, "no fade: hidden at once");
+        // It also wins over a bar HudBarShowBar shows, and clearing it restores the
+        // conditions, which are read normally again.
+        b.force_hide = false;
+        b.traits.insert(27, 1.0);
+        assert_eq!(b.hidden_by(&calm, false), INSTANT, "trait 27 still hides in third person");
+        b.traits.insert(27, 0.0);
+        assert_eq!(b.hidden_by(&calm, false), NONE);
     }
 
     #[test]

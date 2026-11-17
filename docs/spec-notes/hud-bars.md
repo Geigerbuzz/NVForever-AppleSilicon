@@ -85,6 +85,24 @@ so -1 from the moment a condition hides the bar (while it still vanishes) and 1 
 moment none does (while it still appears). Elements 0, 1, 3 answer their own
 HudBarSetVisible.
 
+## 4a. HudBarSetForceHide and HudBarGetPos
+
+The wiki export has no page for either (2026-11-17).
+
+- **HudBarSetForceHide**: the catalogue's arguments are `bar:int hide:int name:string`;
+  the unlisted probe called `0 0 "a"` and the original answered -1 [observed:
+  docs/spec-notes/ext-unlisted-rest.md §8]. [hypothesis] The answer is 1 when a bar of
+  the name is there and -1 when it is not, which explains -1 for `"a"`. The name is taken
+  from the first string argument, so both the catalogue order and the `name hide` order
+  of the other setters work; the switch is the second argument. Force-hidden is an
+  instant veto: it hides the bar even when HudBarShowBar shows it and even with no bar
+  condition set, and HudBarGetVisible answers -1 (unless HudBarShowBar itself says 0,
+  which answers 0 first). Setting it to 0 restores the ordinary conditions at once; no
+  fade runs either way, as with traits 0 and 27. Kept for the session, not saved.
+- **HudBarGetPos**: no argument pattern compiled in the original in any form, and its
+  answer was 0 [observed: docs/spec-notes/ext-unlisted-rest.md §8]. NVForever answers 0
+  for every call and logs once that the shape is unknown; it invents no output variables.
+
 ## 5. Saved
 
 Nothing [design]: the bars, their bindings, conditions and fade progress are session

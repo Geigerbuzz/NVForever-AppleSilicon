@@ -1154,6 +1154,71 @@ fn compiled_projection_source_command_reaches_typed_state_without_writing_ui_tra
 }
 
 #[test]
+fn hud_bar_force_hide_overrides_show_and_conditions_and_get_pos_answers_zero() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(n(run(&mut g, "HudBarCreate", &[s("H"), x(10.0), x(20.0), x(0.0)])), 1.0);
+    run(&mut g, "HudBarShowBar", &[s("H"), x(1.0)]);
+    assert_eq!(n(run(&mut g, "HudBarGetVisible", &[s("H"), x(10.0)])), 1.0);
+    // Catalogue order `bar hide name`; the observed `0 0 "a"` names no bar and answers -1.
+    assert_eq!(n(run(&mut g, "HudBarSetForceHide", &[x(0.0), x(0.0), s("Missing")])), -1.0);
+    assert_eq!(n(run(&mut g, "HudBarSetForceHide", &[x(0.0), x(1.0), s("H")])), 1.0);
+    assert_eq!(n(run(&mut g, "HudBarGetVisible", &[s("H"), x(10.0)])), -1.0, "force-hid is a condition");
+    // HudBarShowBar's own answer 0 still comes first; showing it again stays force-hidden.
+    run(&mut g, "HudBarShowBar", &[s("H"), x(0.0)]);
+    assert_eq!(n(run(&mut g, "HudBarGetVisible", &[s("H"), x(10.0)])), 0.0);
+    run(&mut g, "HudBarShowBar", &[s("H"), x(1.0)]);
+    assert_eq!(n(run(&mut g, "HudBarGetVisible", &[s("H"), x(10.0)])), -1.0);
+    // The name-first shape used by the other setters, and clearing the switch.
+    assert_eq!(n(run(&mut g, "HudBarSetForceHide", &[s("H"), x(0.0)])), 1.0);
+    assert_eq!(n(run(&mut g, "HudBarGetVisible", &[s("H"), x(10.0)])), 1.0, "conditions read again");
+    // HudBarGetPos: no argument pattern compiled in the original and its answer was 0.
+    assert_eq!(n(run(&mut g, "HudBarGetPos", &[])), 0.0);
+    assert_eq!(n(run(&mut g, "HudBarGetPos", &[s("H"), x(0.0)])), 0.0);
+    assert_eq!(g.ui_extra.bars.unknown_noted.len(), 1, "the unknown shape is noted once");
+}
+
+#[test]
+fn cache_ui_alt_forms_share_one_keyed_cache() {
+    let f = fixture();
+    let mut g = game(&f);
+    // A key is case-insensitive, as the tree's names are.
+    assert_eq!(n(run(&mut g, "CacheUIAlt", &[s("Shared"), x(0.0), s("TestMenu/Box")])), 1.0);
+    // Both entries name the same tile on purpose: the range forms then find the trait on
+    // both (the List has no width), so their count is easy to read.
+    assert_eq!(n(run(&mut g, "CacheUIAlt", &[s("shared"), x(1.0), s("TestMenu/Box")])), 1.0);
+    assert_eq!(n(run(&mut g, "CacheUIAlt", &[s("shared"), x(2.0), s("NoSuchTile")])), 0.0);
+    run(&mut g, "CacheUIFloatAlt", &[s("SHARED"), x(0.0), s("width"), x(64.0)]);
+    assert_eq!(n(run(&mut g, "CacheUIGetFloatAlt", &[s("shared"), x(0.0), s("width")])), 64.0);
+    assert_eq!(match run(&mut g, "CacheUIGetStringAlt", &[s("shared"), x(0.0), s("width")]) { XVal::Str(v) => v, other => panic!("{other:?}") }, "64");
+    run(&mut g, "CacheUIModFloatAlt", &[s("shared"), x(0.0), s("width"), x(6.0)]);
+    assert_eq!(n(run(&mut g, "CacheUIGetFloatAlt", &[s("shared"), x(0.0), s("width")])), 70.0);
+    run(&mut g, "CacheUIStringAlt", &[s("shared"), x(0.0), s("alpha"), s("x")]);
+    assert_eq!(match run(&mut g, "CacheUIGetStringAlt", &[s("shared"), x(0.0), s("alpha")]) { XVal::Str(v) => v, other => panic!("{other:?}") }, "x");
+    // Range and gradual forms also take the key first.
+    assert_eq!(n(run(&mut g, "CacheUIRangeAlt", &[s("shared"), x(0.0), x(1.0), s("width"), x(5.0)])), 2.0);
+    assert_eq!(n(run(&mut g, "CacheUIGetFloatAlt", &[s("shared"), x(1.0), s("width")])), 5.0);
+    assert_eq!(n(run(&mut g, "CacheUIRangeModAlt", &[s("shared"), s("width"), x(0.0), x(1.0), x(1.0)])), 2.0, "page order accepted");
+    assert_eq!(n(run(&mut g, "CacheUIGetFloatAlt", &[s("shared"), x(0.0), s("width")])), 7.0);
+    assert_eq!(n(run(&mut g, "CacheUIRangeGradualAlt", &[s("shared"), x(0.0), x(1.0), s("width"), x(10.0), x(20.0), x(1.0)])), 2.0);
+    assert_eq!(n(run(&mut g, "CacheUIGradualAlt", &[s("shared"), x(0.0), s("alpha"), x(1.0), x(10.0), x(1.0)])), 1.0);
+    // Flag 1 replaces the change that is already on alpha.
+    assert_eq!(n(run(&mut g, "CacheUIGradualDelayAlt", &[s("shared"), x(0.0), s("alpha"), x(0.0), x(9.0), x(1.0), x(1.0)])), 1.0);
+    assert_eq!(n(run(&mut g, "CacheUIStringRevealAlt", &[s("shared"), x(0.0), s("alpha"), s("abcd"), x(0.0), x(1.0)])), 1.0);
+    // A key with nothing cached reads the not-found defaults.
+    assert_eq!(n(run(&mut g, "CacheUIGetFloatAlt", &[s("other"), x(0.0), s("width")])), -999.0);
+    assert_eq!(match run(&mut g, "CacheUIGetStringAlt", &[s("other"), x(0.0), s("width")]) { XVal::Str(v) => v, other => panic!("{other:?}") }, "");
+    // Dump and erase: the dump is printed, the erase drops entries 0 and 1 only.
+    run(&mut g, "CacheUIDumpAlt", &[s("shared"), x(-1.0)]);
+    assert!(g.console_out.iter().any(|l| l.starts_with("CacheUI [0] ")), "the dump names the entry");
+    run(&mut g, "CacheUIEraseAlt", &[s("shared"), x(0.0)]);
+    assert_eq!(n(run(&mut g, "CacheUIGetFloatAlt", &[s("shared"), x(0.0), s("width")])), -999.0);
+    assert_eq!(n(run(&mut g, "CacheUIGetFloatAlt", &[s("shared"), x(1.0), s("width")])), 10.0, "the gradual's start");
+    run(&mut g, "CacheUIEraseAlt", &[s("shared"), x(-1.0)]);
+    assert_eq!(n(run(&mut g, "CacheUIGetFloatAlt", &[s("shared"), x(1.0), s("width")])), -999.0);
+}
+
+#[test]
 fn projection_source_route_requires_reference_and_real_tree_reset_clears_requests() {
     let f=fixture();let mut g=game(&f);let args=[s("TestMenu/Box"),s("screen"),x(0.),x(0.),x(80.),x(40.)];
     assert!(fnv_game::nvse::call(&mut g,&Default::default(),"projectuitile",None,&args).unwrap().is_err());

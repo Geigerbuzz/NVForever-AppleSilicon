@@ -314,8 +314,12 @@ GetWorldMapPosMults, TransformWorldToLocal.
 
 Every name the installed plugins register in nvse.log now has a catalogue row (checked
 2026-11-13 against the Blue Moon stock game's nvse.log, aliases counted). The extender
-census counts every row built; its two unbuilt names (SetStringSetting, EvaluateString)
-are from other work. What stays open, by section: the CCC mod's effects
+census (2026-11-17) now finds 3,017 of 3,017 unique callable extender names handled:
+LU's SetStringSetting is dispatched to the console setter
+(`crate::nvse_rest`), and EvaluateString was already built but the census's `"a"`
+placeholder was itself compiled and reported "not built"; it now gets `"1"`. The
+four never-registered names (GetFOSEVersion, GetFOSERevision, GetFOSEBeta,
+GetMessageDisplayTime) stay out of reach by design. What stays open, by section: the CCC mod's effects
 (`ext-unlisted-commands.md` §5.5); the answers NVForever does not match (§8, §9); the
 shapes no pattern compiled (§8, §9); and the effects of the many commands whose answers
 are constants.

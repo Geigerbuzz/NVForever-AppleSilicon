@@ -120,6 +120,16 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
+        // `name value`: LU's two-parameter form of the catalogue's console row of the
+        // same name [documented: SetStringSetting; the compiler's rule that LU's row wins
+        // is docs/spec-notes/script-compiler.md]. A name that is no string setting, or
+        // not there, changes nothing and returns 0 as the other setters do [hypothesis:
+        // the page gives no return value and no failure].
+        "setstringsetting" => {
+            let cctx = ConsoleCtx { on: subject, active_quest: g.ui.active_quest };
+            let _ = con::set_string_setting(g, &cctx, &[text(args, 0), text(args, 1)]);
+            zero
+        }
         // `"Name|Value"` (the format already applied): as SetStringSetting [documented:
         // SetStringGameSettingEx; the page calls it broken, its replacement working].
         "setstringgamesettingex" => {

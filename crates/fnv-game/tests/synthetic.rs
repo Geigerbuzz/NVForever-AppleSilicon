@@ -4269,16 +4269,31 @@ SetFunctionValue (Ar_DeepEquals aC aA)")), Ok(XVal::Num(0.0)));
     assert!(g.console_out[1].starts_with("aB: [3, [array #"), "{:?}", g.console_out);
 }
 
-/// The extender functions a script call still finds unbuilt ("not built yet"), by plugin,
-/// from the catalogue: `cargo test --release -p fnv-game --test synthetic -- --ignored
-/// extender_census --nocapture`; the list goes to `target/tmp/extender-census.txt`. Each
-/// is called once (a name two plugins share, once) with placeholder arguments (0,
-/// PlayerREF, "a"), then with fewer when the compiler takes fewer than the catalogue
-/// lists; the statements (`let`, `while`, …) are syntax and skipped. A name the compiler
-/// does not know at all is listed apart, with what the compiler said.
-#[test]
-#[ignore]
-fn extender_census() {
+/// What a census run found: the extender functions a script call still finds unbuilt
+/// ("not built yet") by origin, the names the compiler refused at every argument count,
+/// the catalogue's names the installed extenders never registered, and how many unique
+/// callable names were tried.
+struct Census {
+    family: String,
+    unbuilt: std::collections::BTreeMap<String, Vec<String>>,
+    unknown: Vec<String>,
+    not_registered: Vec<String>,
+    tried: usize,
+}
+
+impl Census {
+    fn unbuilt_count(&self) -> usize {
+        self.unbuilt.values().map(Vec::len).sum()
+    }
+}
+
+/// The census body, shared by the ignored report (`extender_census`) and the always-run
+/// check that the catalogue resolves (`extender_catalogue_resolves_or_is_allow_listed`).
+/// Each unique name is called once with placeholder arguments (0, PlayerREF, "a"), then
+/// with fewer when the compiler takes fewer than the catalogue lists; the statements
+/// (`let`, `while`, …) are syntax and skipped. A name the compiler does not know at all
+/// is listed apart, with what the compiler said.
+fn extender_census_scan() -> Census {
     const STATEMENTS: [&str; 8] = ["let", "while", "loop", "foreach", "break", "continue", "eval", "search"];
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{root}/schemas/script/functions.json")).unwrap()).unwrap();
@@ -4288,6 +4303,7 @@ fn extender_census() {
     let mut unbuilt: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let mut unknown = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut tried = 0;
     // The catalogue's names the installed extenders do not register, read as text by
     // the compiler (`fnv-script` encodings.json `compiler.not_commands`) [observed:
     // nvse-fourth fose.*, `SetFunctionValue (GetFOSEVersion)` gives the text; lutana1
@@ -4311,12 +4327,17 @@ fn extender_census() {
         if n.is_empty() || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || STATEMENTS.contains(&n.to_ascii_lowercase().as_str()) || !seen.insert(n.to_ascii_lowercase()) {
             continue;
         }
+        tried += 1;
         let args: Vec<&str> = x["params"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|p| match p["kind"].as_str() {
                 Some("form" | "reference") => "PlayerREF",
+                // EvaluateString's text is itself compiled and run, so "a" would be read
+                // as a call to a function named a. Its own tests use conditions
+                // (crates/fnv-game/tests/pp.rs); the census gives it one that holds.
+                Some("string") if n.eq_ignore_ascii_case("EvaluateString") => "\"1\"",
                 Some("string") => "\"a\"",
                 Some("actor_value") => "Luck",
                 Some("axis") => "X",
@@ -4341,16 +4362,44 @@ fn extender_census() {
             _ => {}
         }
     }
+    Census { family, unbuilt, unknown, not_registered, tried }
+}
+
+/// The census report: `cargo test --release -p fnv-game --test synthetic -- --ignored
+/// extender_census --nocapture`; the list goes to `target/tmp/extender-census.txt`.
+#[test]
+#[ignore]
+fn extender_census() {
+    let c = extender_census_scan();
     let mut out = String::new();
-    for (o, v) in &unbuilt {
+    for (o, v) in &c.unbuilt {
         out += &format!("{o} {}: {}\n", v.len(), v.join(", "));
     }
-    out += &format!("not compiled with any argument count {}: {}\n", unknown.len(), unknown.join(", "));
-    out += &format!("not registered by the original, left out {}: {}\n", not_registered.len(), not_registered.join(", "));
+    out += &format!("not compiled with any argument count {}: {}\n", c.unknown.len(), c.unknown.join(", "));
+    out += &format!("not registered by the original, left out {}: {}\n", c.not_registered.len(), c.not_registered.join(", "));
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tmp");
     std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(format!("{dir}/{family}-census.txt"), &out).unwrap();
-    println!("unbuilt: {}", unbuilt.values().map(Vec::len).sum::<usize>());
+    std::fs::write(format!("{dir}/{}-census.txt", c.family), &out).unwrap();
+    println!("tried: {} unbuilt: {}", c.tried, c.unbuilt_count());
+}
+
+/// Every unique callable catalogue extender name reaches a handler, except the names the
+/// installed extenders never register (they cannot be called at all) and, when
+/// `NVF_CENSUS_FAMILY` is not extender, whatever that family still lacks. This is the
+/// always-run form of `extender_census`; it makes "not built yet" a test failure rather
+/// than a report. Run it with `-- --nocapture` to see the counts.
+#[test]
+fn extender_catalogue_resolves_or_is_allow_listed() {
+    let c = extender_census_scan();
+    // The original reads these as text because no installed extender registers them
+    // (encodings.json compiler.not_commands); no script call can reach a handler.
+    let allowed = ["getfosebeta", "getfoserevision", "getfoseversion", "getmessagedisplaytime", "getmdt"];
+    let mut unbuilt: Vec<&str> = c.unbuilt.values().flatten().map(String::as_str).collect();
+    unbuilt.retain(|n| !allowed.iter().any(|a| n.eq_ignore_ascii_case(a)));
+    println!("catalogue extender names tried {}: unbuilt {:?}", c.tried, unbuilt);
+    assert!(unbuilt.is_empty(), "these catalogue extender names still answer \"not built yet\": {unbuilt:?}");
+    assert!(c.unknown.is_empty(), "names the compiler refused at every argument count: {:?}", c.unknown);
+    assert!(c.not_registered.iter().all(|n| allowed.iter().any(|a| n.eq_ignore_ascii_case(a))), "unexpected never-registered names: {:?}", c.not_registered);
 }
 
 /// A plugin with one class, light, climate, grass, texture set and global for the fourth
