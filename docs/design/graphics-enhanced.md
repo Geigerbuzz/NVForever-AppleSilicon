@@ -748,6 +748,106 @@ is built differently from before.
   unit suite is 1,093 passed, 3 ignored; `nvf-assets` 185 passed with 2 pre-existing BC5
   failures on this Bevy version (unrelated: `Image` rejects a 5×3 BC5 top level).
 
+### 3.16 Screen-space reflections (`ssr`; on in `enhanced`)
+
+The native form of the reference list's "Real Time Reflections": glass, chrome, polished floors
+and wet stone mirror what stands in front of them, from the picture and the depth the frame
+already holds (`engine/nvforever/src/ssr.rs`, `ssr.wesl`). Part of the enhanced picture since
+2026-11-17.
+
+- **The graph node.** Two passes of the main camera, in `Core3dSystems::PostProcess`:
+  `march` (half resolution) and `composite` (full resolution), registered by `SsrPlugin` in
+  `ssr.rs` as `.after(tonemapping).before(crate::ssao::ao_pass)`, `.before(taa_pass)`,
+  `.before(fxaa/smaa)`, `.before(shafts_pass)` and `.before(imagespace::blur_pass)`. They read
+  what the engine already has: the game's depth prepass (multisampled or not — the views carry
+  `DepthPrepass` from `main.rs` `setup`, and `ssao.wesl`'s `depth_at`/`view_pos`/`normal_at`
+  were the model for the shader's), the tonemapped picture through `ViewTarget::
+  post_process_write` (the ping-pong the sun shafts and the grade use) and the material mark in
+  that picture's alpha. They write a half-resolution `Rgba16Float` texture of their own
+  (`TextureCache`, `prepare`) and then the picture. Bevy 0.20's own `ScreenSpaceReflections`
+  was not used: it reads its normals, roughness and metallic from
+  `deferred_prepass_texture` (`engine/vendor/bevy_pbr/src/ssr.wesl`), and this game's views are
+  forward and multisampled with depth-only prepasses, so that G-buffer is never filled — the
+  same reason `ssao.rs` has its own pass.
+- **What reflects.** The game's own material data, per texel: a NIF shape's Glossiness
+  (`nif_spawn::gloss_roughness`) and its specular strength (`StandardMaterial::reflectance`,
+  which Bevy multiplies by the normal map's alpha where the shape has a specular mask
+  [documented: spec-notes/nif.md §6 "Normal maps"]). A smooth, specular surface writes a mark
+  into the frame's alpha — `1 - 0.5 * strength`, `REFLECT_MASK` in `nif_material.wesl`, the
+  model in `nvf_assets::ssr_mark` — and `ssr.wesl` reads it back. Roughness 0.25 and below
+  mirrors fully, 0.50 and above not at all, and after the specular term the game's usual
+  roughness (Glossiness 10 → 0.64) reflects nothing: the effect shows on the polished, metal and
+  glass materials, not on walls, cloth or wood. The reflection also takes Schlick's Fresnel term
+  (`ssr.rs` `fresnel`, F0 0.06): barely visible square on, most of the surface at a slant, which
+  is what makes a floor or a pane read as one [engineering choices, by eye]. The sky, terrain,
+  water, grass, decals and blended effects write no mark (1.0) and never reflect; so do unlit
+  shapes (neon), cut-outs and the Pip-Boy screen (whose 0.25 mark `ssr_mark::decode` refuses).
+- **The march.** The normal comes from the neighbouring depths; the reflected view ray marches
+  with 20 strides growing from 8 game units by 1.28 (about 3,950 units, cut at 3,000) and is
+  refined by four halvings where it crosses a surface. **Depth-aware edge rejection:** a step
+  whose sampled depth is more than the thickness (40 game units) plus the stride's own change
+  along the view axis behind the ray has passed behind something — a silhouette, a wall's side,
+  a lamp post — and the march ends with no reflection rather than smearing a neighbour's colour
+  across the edge; the composite then refuses a half-resolution texel whose surface is not the
+  pixel's own (the same depth test `ssao.wesl`'s apply uses), and a reflection fades out at the
+  picture's border and with distance (2,000 to 3,000 units). The composed weight is capped at
+  0.8 of the picture, so a grazing pane keeps some of its own colour.
+- **The switch.** Graphics > Reflections (settings.rs), `--graphics-only ssr`, or
+  `--graphics enhanced`; `graphics::Graphics::ssr`, in `KEYS` and in `describe` as
+  "screen-space reflections". Off (vanilla), no `ScreenSpaceReflections` component is added and
+  `nvf_assets::ssr_mark` is off, so `REFLECT_MASK` is not compiled in and the fragment shader —
+  and the picture, alpha included — is byte for byte the one before.
+- **Cost (estimate from the pass count and fetches, not measured).** Two passes. At the owner's
+  3024×1964, `march` covers 1.49 M half-resolution texels at ~30 depth fetches each (20 strides,
+  4 for the normal, 4 for the refinement, 1 for the mark) plus one picture fetch per hit:
+  ~45 M fetches. `composite` covers 5.94 M pixels at 4 fetches (reflection, picture, two depths
+  for the block test): ~24 M. About 70 M texel fetches, 290 MB if every one missed the cache;
+  the 6 MB depth buffer fits in the GPU's cache and the march's neighbouring taps mostly hit it,
+  so **0.8–1.5 ms** is the estimate, 15–25 % of the 4.5–6.4 ms engine-bound frame the machine
+  runs at [estimate: no release build was run on this machine's disk budget, §3.15's cost
+  note]. That is why
+  the march is at half resolution and the estimate is inside the enhanced default; the next step
+  down, if the measurement is over budget, is a quarter-resolution march like `water.wesl`'s
+  reflection (the composite and its edge test stay as they are). `--log-frame-times` prints the
+  pass's own span, `nvf_screen_space_reflections`, next to the frame time:
+  `cargo quick && ./target/release-quick/nvforever --data <Data> --world TheStripWorldNew
+  --pos=1176,-700,1080 --hour 22 --graphics enhanced --log-frame-times 5 --run-seconds 30`.
+- **Determinism.** The march has no random or temporal term at all — no dither, no history — so
+  a fixed frame is reproducible by construction; if step banding ever shows, the engine's 4×4
+  ordered pattern (`ssao.wesl` `pattern`) is the noise to use, not a new one. Nothing of the
+  pass runs in vanilla (see the switch), and the picture checks compare fixed scenes at vanilla.
+- **Tests (headless).** A GPU pass cannot be unit-tested; the maths and the selection are
+  factored out and pinned instead: `ssr.rs` — "the march grows and ends past the farthest
+  distance", "a ray in front of the surface marches on", "a ray that crossed the surface
+  reflects what is there", "a ray that went behind a silhouette finds nothing to reflect",
+  "fresnel mirrors little head-on and almost everything at grazing", "only the marked surfaces
+  reflect and never at full replacement" (6); `nvf_assets::ssr_mark` — "the switch marks only
+  materials made from now on", "a wall of the game's usual glossiness mirrors nothing",
+  "polished and metal surfaces mirror by their gloss and specular", "the mark is the frame alpha
+  and round trips" (4); `graphics.rs` "screen-space reflections are enhanced and have their own
+  key" (1). Each mirrors the shader's own formula in Rust (`decode`, `reach`, `march_steps`,
+  `fresnel`, `mirror_strength`), the way `add_display` and `blend_colour_scale` are mirrored for
+  the NIF shader. The pass's compilation and its picture are covered by the smoke scenarios and
+  a frame at the Strip at night (below), not by unit tests.
+- **Finish command** (after review; a release build on this disk budget is the owner's call):
+  `cd engine && cargo test -p nvforever -p nvf-assets` and
+  `cargo clippy -p nvforever --all-targets`, then
+  `python tools/smoke run --only ssr-start` (the scenario added for it), then a frame where wet
+  and glass surfaces show it:
+  `cd engine && cargo quick && ./target/release-quick/nvforever --data <Data> --world
+  TheStripWorldNew --pos=1176,-700,1080 --hour 22 --graphics enhanced --screenshot
+  /tmp/strip-night-ssr.png --size 1920x1080 --screenshot-delay 6`, and the same command with
+  `--graphics vanilla` as the off-path comparison (identical to the picture before this change).
+- **Known gaps.** (1) While FSR or DLSS upscales the pass stands still: the upscaler's output
+  keeps no material alpha to read the mark from, and its picture is at the display size while
+  the depth is at the render size; running it at the render size on the HDR picture before the
+  upscaler, as `ssao::ao_before_fsr` does, is the follow-up. (2) The mark is read when a material
+  is made, like the parallax switch, so a material loaded before the switch was turned on has
+  none until its cell reloads. (3) Blended shapes drawn over a marked surface (smoke, dust,
+  a glass shell) blend their own alpha into the mark, so the reflection strength on those few
+  pixels follows the blend. (4) The terrain, grass, trees and water have no mark — reflections
+  come from the world *in* them, not from them.
+
 ## 4. Tried and dropped
 
 - **Bevy `ContactShadows`** on the sun (16 steps, 40 units, thickness 12): the right effect on

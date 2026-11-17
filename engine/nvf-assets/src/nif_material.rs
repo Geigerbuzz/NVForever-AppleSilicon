@@ -702,6 +702,14 @@ impl MaterialExtension for NifSurface {
                 fragment.shader_defs.push("PIPBOY_SCREEN".into());
             }
         }
+        // The frame's alpha mark of the surfaces screen-space reflections may mirror
+        // (ssr_mark.rs, nvforever `ssr.rs`): compiled in only while the `ssr` switch is on,
+        // and only into the main pass, so the vanilla picture keeps its exact shader.
+        if crate::ssr_mark::enabled() && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("REFLECT_MASK".into());
+            }
+        }
         if key.bind_group_data.anti_tiling {
             crate::terrain_sampling::anti_tiling_defs(descriptor, true);
         }

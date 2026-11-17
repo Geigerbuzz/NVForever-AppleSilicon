@@ -29,6 +29,9 @@
 //!   the weather's fog makes the air hazy (`shafts.rs`).
 //! - **Screen-space water reflections** where the mirrored reflection camera does not
 //!   reach: water at another height than the one it shows, and interiors (`water.wesl`).
+//! - **Screen-space reflections** (`ssr`): glass, chrome, polished floors and wet stone
+//!   mirror what is on the screen, from the material's own gloss and specular strength
+//!   (`ssr.rs`).
 //! - **Terrain height blending** (`terrain-height-blend`, off in both presets: whether
 //!   `enhanced` turns it on is the owner's call): where landscape texture layers meet, the
 //!   incoming texture's brighter texels come through first (terrain.rs "Height blending",
@@ -181,11 +184,15 @@ pub struct Graphics {
     /// (`nvf_assets::parallax`; on in `enhanced`) — the native form of the reference
     /// list's "Parallax Shaders - Objects".
     pub parallax: bool,
+    /// Screen-space reflections of glass, chrome, polished floors and wet stone (`ssr.rs`;
+    /// on in `enhanced`) — the native form of the reference list's "Real Time
+    /// Reflections".
+    pub ssr: bool,
 }
 
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing and
 /// shadow-filter choices that are not vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 15] = [
+pub const KEYS: [&str; 16] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -201,6 +208,7 @@ pub const KEYS: [&str; 15] = [
     "terrain-height-blend",
     "terrain-anti-tiling",
     "parallax",
+    "ssr",
 ];
 
 impl Graphics {
@@ -247,6 +255,10 @@ impl Graphics {
             // Part of the enhanced picture: the reference list's "Parallax Shaders - Objects",
             // native, and the materials with no `_p` are unchanged (docs/design/graphics-enhanced.md).
             parallax: on,
+            // Part of the enhanced picture: the reference list's "Real Time Reflections",
+            // native (ssr.rs; the cost estimate and the known gap under a temporal upscaler
+            // are in its module notes).
+            ssr: on,
         }
     }
 
@@ -267,6 +279,7 @@ impl Graphics {
             "terrain-height-blend" => &mut self.terrain_height_blend,
             "terrain-anti-tiling" => &mut self.terrain_anti_tiling,
             "parallax" => &mut self.parallax,
+            "ssr" => &mut self.ssr,
             _ => return None,
         })
     }
@@ -317,6 +330,7 @@ impl Graphics {
             (self.terrain_height_blend, "terrain height blending"),
             (self.terrain_anti_tiling, "terrain anti-tiling"),
             (self.parallax, "parallax"),
+            (self.ssr, "screen-space reflections"),
         ];
         let mut on: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
         if self.fsr().is_some() {
@@ -486,10 +500,13 @@ impl Plugin for GraphicsPlugin {
         let g = self.0;
         nvf_assets::texture::set_anisotropy(if g.anisotropic { 16 } else { 8 });
         nvf_assets::parallax::set_enabled(g.parallax);
+        // The mark screen-space reflections read from the frame's alpha (nvf_assets
+        // ssr_mark.rs), for the materials made from now on.
+        nvf_assets::ssr_mark::set_enabled(g.ssr);
         app.insert_resource(g)
             .insert_resource(MsaaSetting(self.1))
             .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
-            .add_plugins((crate::ssao::SsaoPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin))
+            .add_plugins((crate::ssao::SsaoPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::ssr::SsrPlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin))
             .add_systems(Startup, |g: Res<Graphics>| info!("graphics: {}", g.describe()))
             .add_systems(Update, (crate::upscaler::follow_request, apply, sun_shadow_key.pipe(sun_shadow_quality).after(crate::sky::update_sky)).chain());
         if let Some(ft) = self.2.clone().filter(|f| f.every > 0.0) {
@@ -749,6 +766,7 @@ fn apply(
     // A settings change affects materials made from now on (the cells loaded next), as the
     // anisotropic switch does; the cells in memory keep what they were built with.
     nvf_assets::parallax::set_enabled(g.parallax);
+    nvf_assets::ssr_mark::set_enabled(g.ssr);
     if cam_count == 0 {
         return;
     }
@@ -872,6 +890,11 @@ fn apply(
             e.insert(LightShafts::default());
         } else {
             e.remove::<LightShafts>();
+        }
+        if g.ssr {
+            e.insert(crate::ssr::ScreenSpaceReflections::default());
+        } else {
+            e.remove::<crate::ssr::ScreenSpaceReflections>();
         }
     }
     let reach = if g.fine_shadows { FINE_SHADOW_REACH } else { 1.0 };
@@ -1274,6 +1297,23 @@ mod tests {
         let mut g = Graphics::preset(Preset::Vanilla);
         *g.switch("parallax").expect("settings key") = true;
         assert_eq!(g, on);
+    }
+
+    #[test]
+    fn screen_space_reflections_are_enhanced_and_have_their_own_key() {
+        assert!(!Graphics::preset(Preset::Vanilla).ssr, "the parity picture is unchanged");
+        assert!(Graphics::preset(Preset::Enhanced).ssr);
+        assert!(Graphics::preset(Preset::Enhanced).describe().contains("screen-space reflections"));
+        let on = Graphics::only(&["ssr".into()]).expect("ssr");
+        assert!(on.ssr);
+        assert_eq!(on.describe(), "light glow, screen-space reflections");
+        let mut g = Graphics::preset(Preset::Vanilla);
+        *g.switch("ssr").expect("settings key") = true;
+        assert_eq!(g, on);
+        // Off is the picture before it: no field of the preset changes the old ones.
+        let mut off = Graphics::preset(Preset::Enhanced);
+        off.ssr = false;
+        assert_eq!(off.describe(), Graphics::preset(Preset::Enhanced).describe().replace(", screen-space reflections", ""));
     }
 
     #[test]

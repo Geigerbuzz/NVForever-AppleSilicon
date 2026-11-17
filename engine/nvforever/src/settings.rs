@@ -983,7 +983,7 @@ fn register_graphics(app: &mut App) {
         },
     );
     nvf_play::settings::set_disabled_status(app, "latency-reduction", |w| (!crate::anti_lag::available(w)).then_some("Not on this GPU"));
-    let switches: [Switch; 14] = [
+    let switches: [Switch; 15] = [
         (
             "ambient-occlusion",
             "Ambient occlusion",
@@ -1099,6 +1099,14 @@ fn register_graphics(app: &mut App) {
             |w| w.resource::<Graphics>().parallax,
             |w, on| w.resource_mut::<Graphics>().parallax = on,
         ),
+        (
+            "ssr",
+            "Reflections",
+            "On: glass, chrome and polished floors mirror what is on the screen, most at a slant. Costs some GPU time; only glossier materials reflect. New materials only.",
+            "--graphics",
+            |w| w.resource::<Graphics>().ssr,
+            |w, on| w.resource_mut::<Graphics>().ssr = on,
+        ),
     ];
     for (key, label, note, switches, get, set) in switches {
         add_setting(app, Setting { key, group: GROUP_GRAPHICS, label, note, switches, get, set, slider: None });
@@ -1110,7 +1118,7 @@ fn register_pipeline_waits(app: &mut App) {
         "anti-aliasing", "shadow-filter", "upscaler", "upscaler-quality", "ambient-occlusion",
         "fine-shadows", "bloom", "glow", "eye-adaptation", "neon-glow", "sharpen",
         "light-shafts", "water-reflections", "water-mirror", "sun-shadows", "grade",
-        "terrain-height-blend", "terrain-anti-tiling",
+        "terrain-height-blend", "terrain-anti-tiling", "ssr",
     ] {
         nvf_play::settings::wait_for_pipelines(app, key);
     }
@@ -2297,6 +2305,7 @@ dlss-model=Preset K
             ("light-shafts", &["--graphics"]),
             ("water-reflections", &["--graphics"]),
             ("water-mirror", &["--graphics-only"]),
+            ("ssr", &["--graphics"]),
         ];
         for (key, switches) in want {
             let s = settings.list()[row(&app, key)];

@@ -45,6 +45,10 @@
 // the alpha test, the fragment's alpha is the share of the pixel's samples it covers
 // (nif_material.rs `soft_edges`).
 //
+// REFLECT_MASK (the `ssr` graphics switch on): an opaque, lit shape writes how much of the
+// picture it may mirror into the frame's alpha (nvf_assets ssr_mark.rs; read by
+// nvforever's ssr.wesl). Off, the fragment is the one it was before.
+//
 // FIRST_PERSON_DEPTH (the arms and weapon in view, main pass of a perspective view;
 // nif_material.rs "First-person depth"): the fragment's depth is written squeezed into the
 // nearest share of the depth range (first_person_depth.wesl), so the world never hides it.
@@ -75,7 +79,7 @@ import bevy_pbr::{
 @if(!PREPASS_PIPELINE) import bevy_pbr::{
     render::forward_io::{VertexOutput, FragmentOutput},
     render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, calculate_F0},
-    render::pbr_types::{STANDARD_MATERIAL_FLAGS_UNLIT_BIT, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
+    render::pbr_types::{STANDARD_MATERIAL_FLAGS_UNLIT_BIT, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_OPAQUE, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
     render::pbr_lighting::{EnvBRDFApprox, F_AB},
     render::mesh_view_bindings::{lights, view, globals, view_transmission_texture, view_transmission_sampler, fog},
     render::mesh_view_types::FOG_MODE_ATMOSPHERIC,
@@ -296,7 +300,25 @@ fn blend_colour_scale(a: f32) -> f32 {
     return sqrt(saturate(a));
 }
 
-
+// Screen-space reflections (nvforever ssr.wesl, the `ssr` switch; CPU mirror and the
+// reasons: nvf_assets ssr_mark.rs): how much of the picture a surface may mirror, from the
+// glossiness the spawner made its roughness and its specular strength (Bevy has already
+// multiplied the latter by the normal map's alpha where the shape has a specular mask).
+// The constants are unconditional (unused without REFLECT_MASK) so the conditional covers
+// only a function, as the rest of this file's do.
+const REFLECT_SMOOTH: f32 = 0.25;
+const REFLECT_ROUGH: f32 = 0.50;
+const REFLECT_SPECULAR_NONE: f32 = 0.10;
+const REFLECT_SPECULAR_FULL: f32 = 0.55;
+@if(REFLECT_MASK) fn reflect_smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = saturate((x - a) / (b - a));
+    return t * t * (3.0 - 2.0 * t);
+}
+@if(REFLECT_MASK) fn mirror_strength(roughness: f32, reflectance: f32) -> f32 {
+    let gloss = 1.0 - reflect_smoothstep(REFLECT_SMOOTH, REFLECT_ROUGH, roughness);
+    let spec = reflect_smoothstep(REFLECT_SPECULAR_NONE, REFLECT_SPECULAR_FULL, reflectance);
+    return gloss * spec;
+}
 
 // The image space's Emissive Mult over the worldspace base image space's (nvforever
 // fog.rs and sky.rs `emissive_scale`), which the view's game fog carries in `bi.y`; 1
@@ -667,6 +689,13 @@ fn nif_fragment(
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY) let blend_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY) if blend_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = vec4(out.color.rgb * blend_colour_scale(out.color.a), out.color.a);
+    }
+    // Screen-space reflections: the frame's alpha marks the surfaces the pass in
+    // nvforever's ssr.wesl may mirror (nvf_assets ssr_mark.rs). Only an opaque, lit shape
+    // writes it; a blended one would lose it to its own alpha, a cut-out to its coverage
+    // (written below) and the Pip-Boy screen to its mark (also below).
+    @if(REFLECT_MASK && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_OPAQUE && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        out.color.a = 1.0 - 0.5 * mirror_strength(pbr_input.material.perceptual_roughness, pbr_input.material.reflectance.r);
     }
     // NifSurface::pipboy_screen: the mark that keeps these pixels out of the image-space grade
     // (imagespace.wesl SCREEN_MARK).

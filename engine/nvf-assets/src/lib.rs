@@ -16,6 +16,7 @@ pub mod morph;
 pub mod particles;
 pub mod read_pool;
 pub mod release;
+pub mod ssr_mark;
 pub mod nif_material;
 pub mod nif_spawn;
 pub mod parallax;

@@ -173,6 +173,7 @@ mod limping;
 mod sneaking;
 mod swimming;
 mod ssao;
+mod ssr;
 mod taa;
 mod fg_presenter;
 mod ffx_api;

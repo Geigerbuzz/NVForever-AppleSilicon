@@ -935,6 +935,14 @@ After the Controls tab's own rows (see the end of this page):
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `ssr`: Reflections
+
+- On the page: On: glass, chrome and polished floors mirror what is on the screen, most at a
+  slant. Costs some GPU time; only glossier materials reflect. New materials only.
+- Command-line switches: `--graphics`
+- More: docs/design/graphics-enhanced.md §3.16
+- Registered in `engine/nvforever/src/settings.rs`
+
 ## Graphics › Distance
 
 ### `distant-lod`: Distant terrain and objects
