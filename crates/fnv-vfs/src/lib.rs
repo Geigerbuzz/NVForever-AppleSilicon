@@ -177,6 +177,27 @@ pub fn normal_map_beside(texture: &str) -> Option<String> {
     Some(format!("{}_n{}", &texture[..dot], &texture[dot..]))
 }
 
+/// The path of the parallax height map that lies beside a texture by name: the same path
+/// with `_p` before the extension, and a `_d` suffix on the file name replaced
+/// (`…\impactdecalconcrete01_d.dds` and `…\NV_McCarran-Flagstone.dds` both give
+/// `…_p.dds`). `None` for a path without a file name and extension. Whether that file
+/// exists is the caller's question ([`Vfs::exists`]) [observed: the `_p.dds` files shipped
+/// beside a `_d.dds` or the bare diffuse name, texture-set slot 3 of the parallax shapes
+/// in `rubblepile02.nif` / `rwstairsstone01_nv.nif`: docs/spec-notes/nif.md §6].
+pub fn parallax_map_beside(texture: &str) -> Option<String> {
+    let file_start = texture.rfind(['\\', '/']).map_or(0, |i| i + 1);
+    let dot = file_start + texture[file_start..].rfind('.')?;
+    if dot == file_start || dot + 1 == texture.len() {
+        return None;
+    }
+    let stem = &texture[..dot];
+    let stem = stem.strip_suffix("_d").or_else(|| stem.strip_suffix("_D")).unwrap_or(stem);
+    if stem.ends_with("_p") || stem.ends_with("_P") {
+        return None;
+    }
+    Some(format!("{stem}_p{}", &texture[dot..]))
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Location {
     Archive { archive: usize, folder: usize, file: usize },
@@ -580,6 +601,17 @@ mod tests {
         assert_eq!(normal_map_beside("textures\\characters\\male\\.dds"), None);
         assert_eq!(normal_map_beside("textures\\characters\\male\\headhuman."), None);
         assert_eq!(normal_map_beside("textures\\characters\\male\\headhuman"), None);
+    }
+
+    #[test]
+    fn the_parallax_map_beside_a_texture_has_p_before_the_extension() {
+        assert_eq!(parallax_map_beside("textures\\architecture\\mccarran\\NV_McCarran-Flagstone.dds").as_deref(), Some("textures\\architecture\\mccarran\\NV_McCarran-Flagstone_p.dds"));
+        assert_eq!(parallax_map_beside("Textures\\EVE\\Decals\\BallisticImpact_Concrete01_D.DDS").as_deref(), Some("Textures\\EVE\\Decals\\BallisticImpact_Concrete01_p.DDS"));
+        // A stem that is already a height map has none beside it.
+        assert!(parallax_map_beside("textures\\x\\stone_p.dds").is_none());
+        // No file name or no extension: no sibling.
+        assert!(parallax_map_beside("textures\\x\\").is_none());
+        assert!(parallax_map_beside("textures\\x\\.dds").is_none());
     }
 
     #[test]

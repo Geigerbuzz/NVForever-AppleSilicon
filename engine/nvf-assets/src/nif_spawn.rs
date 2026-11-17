@@ -109,6 +109,9 @@ impl Props {
             if slot == 2 && !self.hair && !self.skin && !self.unlit {
                 self.glow = Some(self.textures[2].clone());
             }
+            if slot == 3 {
+                self.height = (!self.textures[3].is_empty()).then(|| self.textures[3].clone());
+            }
             n += 1;
         }
         n
@@ -126,6 +129,16 @@ pub(crate) struct Props {
     /// Glow map: texture-set slot 2 of a BSShaderPPLightingProperty without the face-gen
     /// or hair flag (docs/spec-notes/nif.md §6, "Emissive light").
     glow: Option<String>,
+    /// Parallax height map: texture-set slot 3 [documented: nif.xml BSShaderTextureSet;
+    /// docs/spec-notes/nif.md "Texture-set slots"].
+    height: Option<String>,
+    /// BSShaderFlags bit 11 `parallax_shader_index_15` or bit 28 `parallax_occlusion`
+    /// [documented: nif.xml]: the material uses its height map.
+    parallax: bool,
+    /// BSShaderPPLightingProperty's stored `parallax_scale` and `parallax_max_passes`
+    /// (0 when the file stored none) [documented: nif.xml].
+    parallax_scale: f32,
+    parallax_passes: f32,
     glossiness: Option<f32>,
     /// BSShaderFlags bit 0 "Specular" of the shader property [documented: nif.xml].
     specular: bool,
@@ -197,6 +210,14 @@ impl Props {
     /// The stored material alpha (1 when none).
     pub(crate) fn alpha_part(&self) -> f32 {
         self.material_alpha.unwrap_or(1.0)
+    }
+
+    /// The parallax height map the shape names in texture-set slot 3, if any.
+    pub(crate) fn height_path(&self) -> Option<&str> {
+        self.height
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.textures.get(3).map(String::as_str).filter(|t| !t.is_empty()))
     }
 
     /// Helper geometry the game does not draw: neither a shader property nor a texture,
@@ -347,6 +368,7 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut Props) {
     p.shader |= shader;
     if let Some(ts) = s.block_ref("texture_set").and_then(|t| dec.get(t)) {
         p.textures = text_list(ts, "textures");
+        p.height = p.textures.get(3).filter(|t| !t.is_empty()).cloned();
     }
     if shader || ty == "NiTexturingProperty" {
         p.glow = None;
@@ -363,6 +385,9 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut Props) {
         p.refraction = refracts(flags).then(|| s.float("refraction_strength").unwrap_or(0.0));
         p.fire_period = fire_period(flags, s.int("refraction_fire_period"));
         p.lod_building = s.int("shader_flags_2").unwrap_or(0) & (1 << 2) != 0;
+        p.parallax = flags & (1 << 11 | 1 << 28) != 0;
+        p.parallax_scale = s.float("parallax_scale").unwrap_or(0.0);
+        p.parallax_passes = s.float("parallax_max_passes").unwrap_or(0.0);
         p.falloff = None;
     }
     match ty {
@@ -371,6 +396,7 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut Props) {
             p.unlit = true;
             if let Some(f) = s.text("file_name") {
                 p.textures = vec![f.to_string()];
+                p.height = None;
                 p.shader_texture = !f.is_empty();
             }
             let fields = ["falloff_start_angle", "falloff_stop_angle", "falloff_start_opacity", "falloff_stop_opacity"];
@@ -387,6 +413,7 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut Props) {
             let src = s.strukt("base_texture").and_then(|b| b.block_ref("source")).and_then(|r| dec.get(r));
             if let Some(f) = src.and_then(|t| t.text("file_name")) {
                 p.textures = vec![f.to_string()];
+                p.height = None;
             }
         }
         "NiAlphaProperty" => p.alpha = Some((s.int("flags").unwrap_or(0), s.int("threshold").unwrap_or(128))),
@@ -661,7 +688,7 @@ pub fn lacks_alpha(image: &Image) -> bool {
 /// [`lacks_alpha`] by the texture's format.
 pub fn format_lacks_alpha(format: bevy::render::render_resource::TextureFormat) -> bool {
     use bevy::render::render_resource::TextureFormat;
-    matches!(format, TextureFormat::Bc1RgbaUnorm | TextureFormat::Bc1RgbaUnormSrgb | TextureFormat::Bc5RgUnorm | TextureFormat::Bc5RgSnorm | TextureFormat::Rg8Unorm | TextureFormat::Rg8Snorm)
+    matches!(format, TextureFormat::Bc1RgbaUnorm | TextureFormat::Bc1RgbaUnormSrgb | TextureFormat::Bc5RgUnorm | TextureFormat::Bc5RgSnorm | TextureFormat::Rg8Unorm | TextureFormat::Rg8Snorm | TextureFormat::R8Unorm)
 }
 
 /// The falloff to draw a shape's material with. Falloff scales alpha, so only blended
@@ -780,6 +807,15 @@ pub(crate) trait TextureSource {
     }
     /// Whether the texture of `h` has no alpha channel ([`lacks_alpha`]).
     fn lacks_alpha(&self, h: &Handle<Image>) -> bool;
+    /// The image's size, for the height-map check (the diffuse and its `_p` must match).
+    fn size(&self, _h: &Handle<Image>) -> Option<UVec2> {
+        None
+    }
+    /// A parallax height map ([`crate::texture::TextureCache::height`]) that decoded as a
+    /// gray height, or `None`. The caller checks the size against the diffuse's.
+    fn height(&mut self, _raw_path: &str) -> Option<Handle<Image>> {
+        None
+    }
     /// Whether the texture at a NIF texture path has a cut-out mask in its alpha
     /// (`texture::AlphaShares::is_mask`), read from the archives once per file
     /// (`texture::WorkerTextures::alpha_is_mask`): asked only for the shapes
@@ -806,6 +842,14 @@ impl TextureSource for StoreTextures<'_> {
 
     fn lacks_alpha(&self, h: &Handle<Image>) -> bool {
         self.images.get(h).is_some_and(lacks_alpha)
+    }
+
+    fn size(&self, h: &Handle<Image>) -> Option<UVec2> {
+        self.images.get(h).map(Image::size)
+    }
+
+    fn height(&mut self, raw_path: &str) -> Option<Handle<Image>> {
+        self.textures.height(raw_path, self.data, self.images, self.formats)
     }
 
     fn alpha_is_mask(&self, raw_path: &str) -> bool {
@@ -887,6 +931,21 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     let has_uv = mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some();
     let normal = normal.filter(|_| has_uv && ((keep_tangents && mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some()) || mesh.generate_tangents().is_ok()));
     let (normal, unmasked) = normal.map_or((None, false), |(h, unmasked)| (Some(h), unmasked));
+    // Parallax: a height map (texture-set slot 3, or `_p` beside the diffuse when the
+    // shader flags 11/28 ask for one) that decoded as gray and has the diffuse's size.
+    // Off, a missing file, colour instead of a height, or another size: no change at all.
+    // Bevy's parallax needs tangents; the normal map made them above, or make them now.
+    let height = if crate::parallax::enabled() {
+        let named = props.height_path().map(str::to_string).or_else(|| {
+            props.parallax.then(|| props.textures.first().and_then(|d| fnv_vfs::parallax_map_beside(d))).flatten()
+        });
+        let base_size = base.as_ref().and_then(|b| textures.size(b));
+        let height = named.filter(|_| has_uv).and_then(|p| textures.height(&p));
+        height.filter(|h| base_size.is_some() && textures.size(h) == base_size)
+    } else {
+        None
+    };
+    let height = height.filter(|_| mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some() || mesh.generate_tangents().is_ok());
     let cut = blend_cut(props, mesh);
     let alpha_mode = if cut.is_some() { AlphaMode::Blend } else { shape_alpha_mode(props) };
     let cutout = blended_cutout(props, cut, alpha_mode, || props.textures.first().is_some_and(|t| !t.is_empty() && textures.alpha_is_mask(t)));
@@ -916,9 +975,15 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         double_sided: props.double_sided,
         cull_mode: if props.double_sided { None } else { Some(bevy::render::render_resource::Face::Back) },
         unlit: props.unlit,
+        depth_map: height,
         ..default()
     };
     let mut material = nif_material(material);
+    if material.base.depth_map.is_some() {
+        material.base.parallax_depth_scale = crate::parallax::depth_scale(props.parallax_scale);
+        material.base.parallax_mapping_method = bevy::pbr::ParallaxMappingMethod::Occlusion;
+        material.base.max_parallax_layer_count = crate::parallax::layer_count(props.parallax_passes);
+    }
     if let Some(f) = shape_falloff(props, alpha_mode) {
         material.extension.falloff = f.params;
     }
@@ -1948,5 +2013,83 @@ mod bc5_material_tests {
         assert!(refused.base.normal_map_texture.is_none());
         assert!(refused.base.specular_texture.is_none());
         assert_eq!(refused.base.reflectance, 0.3);
+    }
+
+    #[test]
+    fn a_height_map_gives_parallax_and_its_absence_or_the_switch_changes_nothing() {
+        use crate::parallax::{self, TEST_LOCK};
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let was = parallax::enabled();
+        let owned = OwnedData::new();
+        let mut cache = TextureCache::default();
+        let mut images = Assets::default();
+        parallax::set_enabled(true);
+
+        // Slot 3 names a gray 4×4 `_p`; the diffuse is 4×4 DXT5.
+        let props = Props {
+            textures: vec!["old.dds".into(), String::new(), String::new(), "old_p.dds".into()],
+            parallax: true,
+            parallax_scale: 1.0,
+            parallax_passes: 4.0,
+            ..Default::default()
+        };
+        let mut mesh = triangle();
+        let (material, missing) = shape_material(&props, &mut mesh, &mut cache, &owned.data, &mut images, None);
+        assert!(missing.is_none());
+        let height = material.base.depth_map.as_ref().expect("slot 3 height map");
+        let image = images.get(height).unwrap();
+        assert_eq!(image.texture_descriptor.format, TextureFormat::R8Unorm);
+        // Stored gray 196 is high; Bevy's depth map is the inverse.
+        assert_eq!(image.data.as_deref(), Some([59u8; 16].as_slice()));
+        assert!((material.base.parallax_depth_scale - parallax::depth_scale(1.0)).abs() < 1e-6);
+        assert_eq!(material.base.max_parallax_layer_count, 4.0);
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(), "parallax needs tangents");
+
+        // No slot 3 but the shader flags ask for parallax: the `_p` beside the diffuse.
+        let sibling = Props { textures: vec!["old.dds".into()], parallax: true, ..Default::default() };
+        let (sibling_material, _) = shape_material(&sibling, &mut triangle(), &mut cache, &owned.data, &mut images, None);
+        assert!(sibling_material.base.depth_map.is_some());
+        assert!((sibling_material.base.parallax_depth_scale - parallax::depth_scale(0.0)).abs() < 1e-6);
+        assert_eq!(sibling_material.base.max_parallax_layer_count, parallax::DEFAULT_LAYERS);
+
+        // No height map at all: no depth map, no tangents, Bevy's defaults.
+        let plain = Props { textures: vec!["old.dds".into()], ..Default::default() };
+        let mut plain_mesh = triangle();
+        let (plain_material, _) = shape_material(&plain, &mut plain_mesh, &mut cache, &owned.data, &mut images, None);
+        assert!(plain_material.base.depth_map.is_none());
+        assert_eq!(plain_material.base.parallax_depth_scale, StandardMaterial::default().parallax_depth_scale);
+        assert_eq!(plain_material.base.max_parallax_layer_count, StandardMaterial::default().max_parallax_layer_count);
+        assert!(plain_mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_none(), "nothing asked for tangents");
+
+        // Missing, colour, and another size: the same material as without a height map.
+        for name in ["missing_p.dds", "colour_p.dds", "small_p.dds"] {
+            let refused_props = Props {
+                textures: vec!["old.dds".into(), String::new(), String::new(), name.into()],
+                parallax: true,
+                parallax_scale: 1.0,
+                parallax_passes: 4.0,
+                ..Default::default()
+            };
+            let (refused, _) = shape_material(&refused_props, &mut triangle(), &mut cache, &owned.data, &mut images, None);
+            assert!(refused.base.depth_map.is_none(), "{name}");
+            assert_eq!(refused.base.parallax_depth_scale, plain_material.base.parallax_depth_scale, "{name}");
+            assert_eq!(refused.base.max_parallax_layer_count, plain_material.base.max_parallax_layer_count, "{name}");
+            assert_eq!(refused.base.base_color_texture, plain_material.base.base_color_texture, "{name}");
+            assert_eq!(refused.base.reflectance, plain_material.base.reflectance, "{name}");
+        }
+
+        // The switch off: the height map is not even read, and no tangents are made.
+        parallax::set_enabled(false);
+        let mut off_mesh = triangle();
+        let (off, _) = shape_material(&props, &mut off_mesh, &mut cache, &owned.data, &mut images, None);
+        assert!(off.base.depth_map.is_none());
+        assert_eq!(off.base.parallax_depth_scale, plain_material.base.parallax_depth_scale);
+        assert_eq!(off.base.max_parallax_layer_count, plain_material.base.max_parallax_layer_count);
+        assert_eq!(off.base.base_color_texture, plain_material.base.base_color_texture);
+        assert_eq!(off.base.normal_map_texture, plain_material.base.normal_map_texture);
+        assert_eq!(off.base.reflectance, plain_material.base.reflectance);
+        assert_eq!(off.base.alpha_mode, plain_material.base.alpha_mode);
+        assert!(off_mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
+        parallax::set_enabled(was);
     }
 }

@@ -230,6 +230,25 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
 - **Texture-set slots** (BSShaderTextureSet): 0 diffuse, 1 normal (+ gloss in alpha),
   2 glow / skin / hair, 3 height, 4 environment cube, 5 environment mask [documented:
   nif.xml].
+- **The height slot is the `_p` file** [observed: `fnvtool nif decode` of
+  `meshes\architecture\urban\rubblepiles\rubblepile02.nif` and
+  `meshes\architecture\retaining wall\rwstairsstone01_nv.nif`; `fnvtool dds list` of the
+  IMPACT decals]: `rubblepile02.nif`'s `RubblePile05` shape sets BSShaderFlags bit 11
+  (0x82000800) and names `textures\landscape\RubblePile05_p.dds` in slot 3 beside its
+  diffuse `RubblePile05.dds` and normal `RubblePile05_n.dds`, with `parallax_scale` 1.0
+  and `parallax_max_passes` 4.0; the impact-decal shape of `rwstairsstone01_nv.nif` sets
+  bit 28 (0x9C040000) and names `textures\decals\ImpactDecalConcrete01_P.dds` in slot 3.
+  The `_p` file is DXT5 with a gray RGB (no use of alpha) and the diffuse's dimensions:
+  the 19 `_p` files the mods layer ships (`IMPACTMain`'s 18 ballistic/explosion impacts
+  and `EXETextures`' `goopuddle_p.dds`) are 256² to 1024², each the same size as its
+  diffuse, and differ by at most 11 of 255 between their R, G and B at any texel of their
+  top level (a colour map differs by over 100), so they are height, not another colour
+  map. Bright is high: correlating the height
+  gradient with the normal map's R and G gave the signs in §6 "Normal maps". The 18
+  IMPACT ones are named by `TX04` in their texture sets as well, and their IPCTs set the
+  decal data's Parallax flag with `parallax_scale` 0.5 and 4 passes [observed:
+  `fnvtool esm decode` of `BallisticStoneShotgun12gaImpact` and its
+  `DecalStoneBallisticShotgun12ga` texture set].
 - **Editor markers**: 327 meshes in `Fallout - Meshes.bsa` (155 under `effects\`) have a
   node named `EditorMarker` (or `EditorMarker01`, ...) holding helper geometry such as
   wireframe boxes and arrows; most are *not* flagged hidden [observed]. nif.xml documents a

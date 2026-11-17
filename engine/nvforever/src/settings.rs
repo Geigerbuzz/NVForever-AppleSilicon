@@ -983,7 +983,7 @@ fn register_graphics(app: &mut App) {
         },
     );
     nvf_play::settings::set_disabled_status(app, "latency-reduction", |w| (!crate::anti_lag::available(w)).then_some("Not on this GPU"));
-    let switches: [Switch; 13] = [
+    let switches: [Switch; 14] = [
         (
             "ambient-occlusion",
             "Ambient occlusion",
@@ -1090,6 +1090,14 @@ fn register_graphics(app: &mut App) {
             "--graphics-only",
             |w| w.resource::<Graphics>().water_mirror,
             |w, on| w.resource_mut::<Graphics>().water_mirror = on,
+        ),
+        (
+            "parallax",
+            "Parallax",
+            "On: surfaces with a _p height map shift with the view, so bricks, rubble and impact marks gain depth. Costs some GPU time; materials without one are unchanged. New materials only.",
+            "--graphics, --graphics-only",
+            |w| w.resource::<Graphics>().parallax,
+            |w, on| w.resource_mut::<Graphics>().parallax = on,
         ),
     ];
     for (key, label, note, switches, get, set) in switches {

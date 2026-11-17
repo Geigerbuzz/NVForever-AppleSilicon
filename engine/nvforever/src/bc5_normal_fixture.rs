@@ -34,6 +34,17 @@ pub fn inputs() -> (Inputs, World) {
         std::fs::write(root.join("textures").join(name), dds(&code, w, h, block)).unwrap();
     }
     std::fs::write(root.join("textures/old.dds"), dds(b"DXT5", 4, 4, [255; 16])).unwrap();
+    // Height maps for the decal parallax tests: uniform gray 192 (white = high in the
+    // game's convention), a mismatched size, and a colour map that must be refused.
+    let mut gray = [0; 16];
+    gray[..8].copy_from_slice(&[255, 255, 0, 0, 0, 0, 0, 0]);
+    gray[8..12].copy_from_slice(&[0x18, 0xC6, 0x18, 0xC6]);
+    std::fs::write(root.join("textures/old_p.dds"), dds(b"DXT5", 4, 4, gray)).unwrap();
+    std::fs::write(root.join("textures/small_p.dds"), dds(b"DXT5", 8, 8, gray)).unwrap();
+    let mut colour = [0; 16];
+    colour[..8].copy_from_slice(&[255, 255, 0, 0, 0, 0, 0, 0]);
+    colour[8..16].copy_from_slice(&[0x00, 0xF8, 0x1F, 0x00, 0xE4, 0xE4, 0xE4, 0xE4]);
+    std::fs::write(root.join("textures/colour_p.dds"), dds(b"DXT5", 4, 4, colour)).unwrap();
     let mut world = headless_world();
     world.insert_resource(GameData { schema: Arc::new(fnv_nif::Schema::default()), vfs: Arc::new(fnv_vfs::Vfs::open(&root, &[]).unwrap()) });
     world.init_resource::<TextureCache>();
@@ -54,7 +65,7 @@ pub fn normal(images: &Assets<Image>, handle: &Handle<Image>, size: UVec2) {
 
 impl Drop for Inputs {
     fn drop(&mut self) {
-        for name in ["signed.dds", "partial.dds", "unsigned.dds", "old.dds"] {
+        for name in ["signed.dds", "partial.dds", "unsigned.dds", "old.dds", "old_p.dds", "small_p.dds", "colour_p.dds"] {
             let _ = std::fs::remove_file(self.0.join("textures").join(name));
         }
         let _ = std::fs::remove_dir(self.0.join("textures"));

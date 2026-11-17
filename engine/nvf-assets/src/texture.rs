@@ -23,6 +23,9 @@ pub enum TextureUsage {
     #[default]
     Linear,
     Normal,
+    /// A parallax height map (`_p.dds`): one channel, and the inverse of the stored
+    /// brightness (Bevy samples a depth map, white = deepest; the game stores white = high).
+    Height,
 }
 
 impl TextureUsage {
@@ -31,7 +34,7 @@ impl TextureUsage {
     }
 }
 
-const TEXTURE_USAGES: [TextureUsage; 3] = [TextureUsage::Color, TextureUsage::Linear, TextureUsage::Normal];
+const TEXTURE_USAGES: [TextureUsage; 4] = [TextureUsage::Color, TextureUsage::Linear, TextureUsage::Normal, TextureUsage::Height];
 
 /// An image and whether its source lacked a specular alpha channel. BC5 normal
 /// expansion has a synthesized storage alpha which is not a source mask.
@@ -96,6 +99,9 @@ struct WorkerTexture {
     handle: Handle<Image>,
     format: TextureFormat,
     lacks_alpha: bool,
+    /// The image's size, for the material's height-map check (the diffuse and its `_p`
+    /// must be the same size).
+    size: UVec2,
     image: Option<Image>,
     /// When the image went into the store (real seconds); `None` while it waits.
     stored_at: Option<f64>,
@@ -104,8 +110,8 @@ struct WorkerTexture {
 /// Seconds a worker texture's entry stays after its image went into the store.
 const WORKER_KEEP_SECS: f64 = 30.0;
 
-/// The textures the cache holds, with their formats, as a worker thread sees them.
-pub type TextureSnapshot = HashMap<(String, TextureUsage), (Handle<Image>, TextureFormat, bool)>;
+/// The textures the cache holds, with their formats and sizes, as a worker thread sees them.
+pub type TextureSnapshot = HashMap<(String, TextureUsage), (Handle<Image>, TextureFormat, bool, UVec2)>;
 
 /// A texture for a worker thread: from the cache's list, from another worker, or read and
 /// decoded here under a handle reserved from `images` (the image store's handle provider).
@@ -118,7 +124,7 @@ pub(crate) fn worker_texture(
     workers: &WorkerTextures,
     images: &AssetHandleProvider,
     bc_supported: bool,
-) -> Option<(Handle<Image>, TextureFormat, bool)> {
+) -> Option<(Handle<Image>, TextureFormat, bool, UVec2)> {
     let key = (resolved_path(raw_path, |p| data.vfs.exists(p)), usage);
     if let Some(found) = cached.get(&key) {
         return Some(found.clone());
@@ -154,12 +160,12 @@ impl WorkerTextures {
         key: (String, TextureUsage),
         images: &AssetHandleProvider,
         load: impl FnOnce(&str) -> Result<DecodedTexture, String>,
-    ) -> Option<(Handle<Image>, TextureFormat, bool)> {
+    ) -> Option<(Handle<Image>, TextureFormat, bool, UVec2)> {
         let gate = self.load_gate(&key);
         // The gate carries no data. A panicking producer has published no partial
         // image, so a later request may safely retry under the recovered gate.
         let _loading = gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let shared = |w: &WorkerTexture| (w.handle.clone(), w.format, w.lacks_alpha);
+        let shared = |w: &WorkerTexture| (w.handle.clone(), w.format, w.lacks_alpha, w.size);
         if let Some(w) = self.entries.lock().expect("worker textures").get(&key) {
             return Some(shared(w));
         }
@@ -178,6 +184,7 @@ impl WorkerTextures {
             handle: images.reserve_handle().typed::<Image>(),
             format: decoded.image.texture_descriptor.format,
             lacks_alpha: decoded.lacks_alpha,
+            size: decoded.image.size(),
             image: Some(decoded.image),
             stored_at: None,
         });
@@ -240,6 +247,12 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
     }
     let (w, h) = (dds.header.width, dds.header.height);
     let levels = if top_only { &dds.levels[0][..1] } else { &dds.levels[0][..] };
+    if usage == TextureUsage::Height {
+        let data = height_levels(&dds, levels)?;
+        let mut img = checked_image(w, h, levels.len() as u32, TextureFormat::R8Unorm, data)?;
+        img.sampler = sampler();
+        return Ok(img.into());
+    }
     let (format, data) = match dds.format {
         Format::Dxt1 | Format::Dxt3 | Format::Dxt5 => {
             if w % 4 != 0 || h % 4 != 0 {
@@ -315,6 +328,46 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
 
 fn normal_byte(value: f32) -> u8 {
     ((value + 1.0) * 0.5 * 255.0).round() as u8
+}
+
+/// The texels of a height map, one byte each and inverted: Bevy's parallax samples a depth
+/// map (white = deepest) while the game's `_p` maps store white = highest
+/// [observed: docs/spec-notes/nif.md §6 "Normal maps" — the height map's brightness
+/// follows the normal map's gradient]. `None` when the pixels are colour, not a single
+/// gray height: over 1% of the top level's texels with channels more than 24 apart.
+fn height_levels(dds: &Dds, levels: &[&[u8]]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let (mut colored, mut total) = (0usize, 0usize);
+    for (m, level) in levels.iter().enumerate() {
+        let (w, h) = dds.header.level_dims(m as u32);
+        let rgba = match dds.format {
+            f @ (Format::Dxt1 | Format::Dxt3 | Format::Dxt5) => fnv_dds::decode_blocks(f, w, h, level).ok_or("block data too short")?,
+            Format::Bc5U | Format::Bc5S => {
+                let signed = dds.format == Format::Bc5S;
+                let mut rgba = Vec::new();
+                for [r, _g] in fnv_dds::decode_bc5(dds.format, w, h, level).ok_or("invalid BC5 block data")? {
+                    let r = if signed { ((r * 127.0).round() as i32 + 128).clamp(0, 255) as u8 } else { (r * 255.0).round() as u8 };
+                    rgba.extend([r, r, r, 255]);
+                }
+                rgba
+            }
+            other => fnv_dds::to_rgba8(other, level).ok_or("unsupported layout")?,
+        };
+        for p in rgba.as_chunks::<4>().0 {
+            let luma = ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29) >> 8) as u8;
+            if m == 0 {
+                let hi = *p[..3].iter().max().unwrap();
+                let lo = *p[..3].iter().min().unwrap();
+                colored += usize::from(hi - lo > 24);
+                total += 1;
+            }
+            out.push(255 - luma);
+        }
+    }
+    if total == 0 || colored * 100 > total {
+        return Err(format!("not a height map ({colored} of {total} colour texels)"));
+    }
+    Ok(out)
 }
 
 /// The largest side of a texture taken from a file. Above every texture the game ships
@@ -470,7 +523,7 @@ impl TextureCache {
             .iter()
             .filter_map(|(k, h)| {
                 let (h, lacks_alpha) = h.as_ref()?;
-                Some((k.clone(), (h.clone(), images.get(h)?.texture_descriptor.format, *lacks_alpha)))
+                Some((k.clone(), (h.clone(), images.get(h)?.texture_descriptor.format, *lacks_alpha, images.get(h)?.size())))
             })
             .collect()
     }
@@ -543,6 +596,19 @@ impl TextureCache {
         formats: Option<&CompressedImageFormatSupport>,
     ) -> Option<(Handle<Image>, bool)> {
         self.load(raw_path, TextureUsage::Normal, false, data, images, formats)
+    }
+
+    /// A material's parallax height map (`_p.dds`), decoded to one inverted channel.
+    /// `None` when the file is not there or its texels are colour, not a height
+    /// ([`height_levels`]). The caller checks its size against the diffuse's.
+    pub fn height(
+        &mut self,
+        raw_path: &str,
+        data: &GameData,
+        images: &mut Assets<Image>,
+        formats: Option<&CompressedImageFormatSupport>,
+    ) -> Option<Handle<Image>> {
+        self.load(raw_path, TextureUsage::Height, false, data, images, formats).map(|(h, _)| h)
     }
 
     fn load(
@@ -1101,6 +1167,17 @@ pub(crate) mod bc5_tests {
             std::fs::write(root.join("textures/signed.dds"), dds(b"BC5S", 4, 4, 1, &signed)).unwrap();
             std::fs::write(root.join("textures/unsigned.dds"), dds(b"ATI2", 4, 4, 1, &signed)).unwrap();
             std::fs::write(root.join("textures/old.dds"), dds(b"DXT5", 4, 4, 1, &[255; 16])).unwrap();
+            // Height maps for the parallax tests: uniform gray 192 (bright = high), a
+            // mismatched size, and a colour map that must be refused.
+            let mut gray = [0; 16];
+            gray[..8].copy_from_slice(&[255, 255, 0, 0, 0, 0, 0, 0]);
+            gray[8..12].copy_from_slice(&[0x18, 0xC6, 0x18, 0xC6]);
+            std::fs::write(root.join("textures/old_p.dds"), dds(b"DXT5", 4, 4, 1, &gray)).unwrap();
+            std::fs::write(root.join("textures/small_p.dds"), dds(b"DXT5", 8, 8, 1, &gray)).unwrap();
+            let mut colour = [0; 16];
+            colour[..8].copy_from_slice(&[255, 255, 0, 0, 0, 0, 0, 0]);
+            colour[8..16].copy_from_slice(&[0x00, 0xF8, 0x1F, 0x00, 0xE4, 0xE4, 0xE4, 0xE4]);
+            std::fs::write(root.join("textures/colour_p.dds"), dds(b"DXT5", 4, 4, 1, &colour)).unwrap();
             let data = GameData {
                 vfs: Arc::new(fnv_vfs::Vfs::open(&root, &[]).unwrap()),
                 schema: Arc::new(fnv_nif::Schema::default()),
@@ -1112,7 +1189,7 @@ pub(crate) mod bc5_tests {
     impl Drop for OwnedData {
         fn drop(&mut self) {
             // Only these authored files and the two directories we created, no recursion.
-            for name in ["signed.dds", "unsigned.dds", "old.dds"] {
+            for name in ["signed.dds", "unsigned.dds", "old.dds", "old_p.dds", "small_p.dds", "colour_p.dds"] {
                 let _ = std::fs::remove_file(self.root.join("textures").join(name));
             }
             let _ = std::fs::remove_dir(self.root.join("textures"));
@@ -1127,6 +1204,25 @@ pub(crate) mod bc5_tests {
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 3])
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]])
             .with_inserted_indices(Indices::U32(vec![0, 1, 2]))
+    }
+
+    #[test]
+    fn a_height_map_is_one_inverted_channel_and_colour_is_refused() {
+        let mut gray = [0; 16];
+        gray[..8].copy_from_slice(&[255, 255, 0, 0, 0, 0, 0, 0]);
+        gray[8..12].copy_from_slice(&[0x18, 0xC6, 0x18, 0xC6]);
+        let image = dds_image_unguarded(&dds(b"DXT5", 4, 4, 1, &gray), TextureUsage::Height, true, false).unwrap().image;
+        assert_eq!(image.texture_descriptor.format, TextureFormat::R8Unorm);
+        // Stored gray 196 is high; Bevy's depth map is the inverse.
+        assert_eq!(image.data.as_deref(), Some([59u8; 16].as_slice()));
+        let mut colour = [0; 16];
+        colour[..8].copy_from_slice(&[255, 255, 0, 0, 0, 0, 0, 0]);
+        colour[8..16].copy_from_slice(&[0x00, 0xF8, 0x1F, 0x00, 0xE4, 0xE4, 0xE4, 0xE4]);
+        let refused = match dds_image_unguarded(&dds(b"DXT5", 4, 4, 1, &colour), TextureUsage::Height, true, false) {
+            Ok(_) => panic!("a colour map must not decode as a height map"),
+            Err(e) => e,
+        };
+        assert!(refused.contains("not a height map"), "{refused}");
     }
 
     #[test]

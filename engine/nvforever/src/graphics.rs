@@ -177,11 +177,15 @@ pub struct Graphics {
     /// Anti-tiling of the landscape textures (terrain.rs "Anti-tiling"; off in both
     /// presets) [design, #2551].
     pub terrain_anti_tiling: bool,
+    /// Parallax occlusion mapping of the materials that carry a `_p` height map
+    /// (`nvf_assets::parallax`; on in `enhanced`) — the native form of the reference
+    /// list's "Parallax Shaders - Objects".
+    pub parallax: bool,
 }
 
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing and
 /// shadow-filter choices that are not vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 14] = [
+pub const KEYS: [&str; 15] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -196,6 +200,7 @@ pub const KEYS: [&str; 14] = [
     "shadow-filter-temporal",
     "terrain-height-blend",
     "terrain-anti-tiling",
+    "parallax",
 ];
 
 impl Graphics {
@@ -239,6 +244,9 @@ impl Graphics {
             terrain_height_blend: false,
             // The same for anti-tiling [design, #2551].
             terrain_anti_tiling: false,
+            // Part of the enhanced picture: the reference list's "Parallax Shaders - Objects",
+            // native, and the materials with no `_p` are unchanged (docs/design/graphics-enhanced.md).
+            parallax: on,
         }
     }
 
@@ -258,6 +266,7 @@ impl Graphics {
             "water-reflections" => &mut self.water_reflections,
             "terrain-height-blend" => &mut self.terrain_height_blend,
             "terrain-anti-tiling" => &mut self.terrain_anti_tiling,
+            "parallax" => &mut self.parallax,
             _ => return None,
         })
     }
@@ -307,6 +316,7 @@ impl Graphics {
             (self.shadow_filter == ShadowFilteringMethod::Temporal, "temporal shadow filtering"),
             (self.terrain_height_blend, "terrain height blending"),
             (self.terrain_anti_tiling, "terrain anti-tiling"),
+            (self.parallax, "parallax"),
         ];
         let mut on: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
         if self.fsr().is_some() {
@@ -475,6 +485,7 @@ impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
         let g = self.0;
         nvf_assets::texture::set_anisotropy(if g.anisotropic { 16 } else { 8 });
+        nvf_assets::parallax::set_enabled(g.parallax);
         app.insert_resource(g)
             .insert_resource(MsaaSetting(self.1))
             .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
@@ -735,6 +746,9 @@ fn apply(
     mut done: Local<Option<(Graphics, Msaa, bool, UpscalerChoice, Vec<Entity>)>>,
 ) {
     let cam_count = cams.iter().count();
+    // A settings change affects materials made from now on (the cells loaded next), as the
+    // anisotropic switch does; the cells in memory keep what they were built with.
+    nvf_assets::parallax::set_enabled(g.parallax);
     if cam_count == 0 {
         return;
     }
@@ -1247,6 +1261,19 @@ mod tests {
         *g.switch("terrain-height-blend").expect("settings key") = true;
         assert_eq!(g, on);
         assert!(!Graphics::preset(Preset::Enhanced).describe().contains("terrain"));
+    }
+
+    #[test]
+    fn parallax_is_enhanced_and_has_its_own_key() {
+        assert!(!Graphics::preset(Preset::Vanilla).parallax, "the parity picture is unchanged");
+        assert!(Graphics::preset(Preset::Enhanced).parallax);
+        assert!(Graphics::preset(Preset::Enhanced).describe().contains("parallax"));
+        let on = Graphics::only(&["parallax".into()]).expect("parallax");
+        assert!(on.parallax);
+        assert_eq!(on.describe(), "light glow, parallax");
+        let mut g = Graphics::preset(Preset::Vanilla);
+        *g.switch("parallax").expect("settings key") = true;
+        assert_eq!(g, on);
     }
 
     #[test]

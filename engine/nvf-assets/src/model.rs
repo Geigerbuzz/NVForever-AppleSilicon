@@ -1103,6 +1103,8 @@ struct Deferred {
     workers: Arc<WorkerTextures>,
     bc_supported: bool,
     unmasked: HashMap<AssetId<Image>, bool>,
+    /// Sizes of the images this worker reserved, by handle (the diffuse/height check).
+    sizes: HashMap<AssetId<Image>, UVec2>,
     out: DeferredAssets,
 }
 
@@ -1127,17 +1129,28 @@ struct DeferredAssets {
 impl TextureSource for Deferred {
     fn texture(&mut self, raw_path: &str, srgb: bool) -> Option<Handle<Image>> {
         let usage = if srgb { TextureUsage::Color } else { TextureUsage::Linear };
-        let (h, _, unmasked) = worker_texture(raw_path, usage, &self.data, &self.cached, &self.workers, &self.providers.images, self.bc_supported)?;
+        let (h, _, unmasked, size) = worker_texture(raw_path, usage, &self.data, &self.cached, &self.workers, &self.providers.images, self.bc_supported)?;
         self.unmasked.insert(h.id(), unmasked);
+        self.sizes.insert(h.id(), size);
         Some(h)
     }
     fn normal(&mut self, raw_path: &str) -> Option<(Handle<Image>, bool)> {
-        let (h, _, unmasked) = worker_texture(raw_path, TextureUsage::Normal, &self.data, &self.cached, &self.workers, &self.providers.images, self.bc_supported)?;
+        let (h, _, unmasked, size) = worker_texture(raw_path, TextureUsage::Normal, &self.data, &self.cached, &self.workers, &self.providers.images, self.bc_supported)?;
         self.unmasked.insert(h.id(), unmasked);
+        self.sizes.insert(h.id(), size);
         Some((h, unmasked))
     }
     fn lacks_alpha(&self, h: &Handle<Image>) -> bool {
         self.unmasked.get(&h.id()).copied().unwrap_or(false)
+    }
+    fn size(&self, h: &Handle<Image>) -> Option<UVec2> {
+        self.sizes.get(&h.id()).copied()
+    }
+    fn height(&mut self, raw_path: &str) -> Option<Handle<Image>> {
+        let (h, _, unmasked, size) = worker_texture(raw_path, TextureUsage::Height, &self.data, &self.cached, &self.workers, &self.providers.images, self.bc_supported)?;
+        self.unmasked.insert(h.id(), unmasked);
+        self.sizes.insert(h.id(), size);
+        Some(h)
     }
     fn alpha_is_mask(&self, raw_path: &str) -> bool {
         self.workers.alpha_is_mask(raw_path, &self.data)
@@ -1385,6 +1398,7 @@ impl ModelCtx<'_> {
             workers: self.textures.workers.clone(),
             bc_supported: self.formats.as_deref().is_none_or(|f| f.0.contains(CompressedImageFormats::BC)),
             unmasked: HashMap::new(),
+            sizes: HashMap::new(),
             out: DeferredAssets::default(),
         };
         let task = crate::read_pool::read_pool().spawn(async move {
@@ -2040,7 +2054,7 @@ mod bc5_model_tests {
                 bindposes: bindposes.get_handle_provider(), images: images.get_handle_provider(),
             },
             cached: Arc::new(TextureSnapshot::new()), workers: cache.workers.clone(), bc_supported: true,
-            unmasked: HashMap::new(), out: DeferredAssets::default(),
+            unmasked: HashMap::new(), sizes: HashMap::new(), out: DeferredAssets::default(),
         };
         let mut props = crate::nif_spawn::Props::default();
         props.textures = vec!["old.dds".into(), "signed.dds".into()];

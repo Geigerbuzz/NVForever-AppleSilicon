@@ -37,8 +37,13 @@
 //!   new ones a frame; each stays [`DECAL_LIFETIME`] seconds, fading out over the last
 //!   [`DECAL_FADE`]; none within the IPCT's placement radius of a live decal of the same
 //!   texture set [hypothesis: "Placement Radius: Affects the distance between decals"].
-//! - Not built: the angle threshold, parallax, alpha testing (every decal is blended),
-//!   the height range, decals on water.
+//! - **Parallax**: where the decal's texture set names a height map in `TX04` and the
+//!   decal data sets Parallax, the decal is drawn with parallax (the same height-map rule
+//!   and switch as NIF materials: `nvf_assets::parallax`, `graphics::Graphics::parallax`,
+//!   and the map must be gray and the diffuse's size). Its scale and passes are the decal
+//!   data's. A missing or mismatched map leaves the decal as it was.
+//! - Not built: the angle threshold, alpha testing (every decal is blended), the height
+//!   range, decals on water.
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::math::{Affine2, Affine3A};
@@ -332,6 +337,22 @@ fn place(
         };
         let normal = set.normal.as_deref().and_then(|n| a.textures.normal(&texture_path(n), &a.data, &mut a.images, a.formats.as_deref()));
         let (normal, unmasked) = normal.map_or((None, false), |(h, no_alpha)| (Some(h), no_alpha));
+        // Parallax: the texture set's `TX04` height map, when the decal data asks for it,
+        // the switch is on, and the map is the base image's size (the same rule as NIF
+        // materials; `TextureUsage::Height` already refused colour texels).
+        let mut height = None;
+        if nvf_assets::parallax::enabled() && data.parallax {
+            if let Some(p) = set.parallax.as_deref() {
+                if let Some(h) = a.textures.height(&texture_path(p), &a.data, &mut a.images, a.formats.as_deref()) {
+                    let sizes = (a.images.get(&base).map(Image::size), a.images.get(&h).map(Image::size));
+                    if let (Some(base_size), Some(height_size)) = sizes {
+                        if base_size == height_size {
+                            height = Some(h);
+                        }
+                    }
+                }
+            }
+        }
         // Specular as a NIF shape's: masked by the normal map's alpha unless it has none
         // (nvf_assets::nif_spawn::specular); none with "No Specular Map".
         let (reflectance, masked) = match (&normal, set.no_specular) {
@@ -340,21 +361,28 @@ fn place(
             _ => (0.0, false),
         };
         let [r, g, b] = data.color;
+        let mut decal_base = StandardMaterial {
+            base_color: Color::srgb_u8(r, g, b),
+            base_color_texture: Some(base),
+            specular_texture: normal.clone().filter(|_| masked),
+            normal_map_texture: normal,
+            // As the NIF shapes' normal maps (nif_spawn::shape_material).
+            flip_normal_map_y: true,
+            perceptual_roughness: nvf_assets::nif_spawn::gloss_roughness(data.shininess),
+            metallic: 0.0,
+            reflectance,
+            uv_transform: quarter((st.rng.next_f32() * 4.0) as u32),
+            alpha_mode: AlphaMode::Blend,
+            depth_map: height,
+            ..default()
+        };
+        if decal_base.depth_map.is_some() {
+            decal_base.parallax_depth_scale = nvf_assets::parallax::depth_scale(data.parallax_scale);
+            decal_base.parallax_mapping_method = bevy::pbr::ParallaxMappingMethod::Occlusion;
+            decal_base.max_parallax_layer_count = nvf_assets::parallax::layer_count(f32::from(data.parallax_passes));
+        }
         let material = materials.add(ForwardDecalMaterial {
-            base: StandardMaterial {
-                base_color: Color::srgb_u8(r, g, b),
-                base_color_texture: Some(base),
-                specular_texture: normal.clone().filter(|_| masked),
-                normal_map_texture: normal,
-                // As the NIF shapes' normal maps (nif_spawn::shape_material).
-                flip_normal_map_y: true,
-                perceptual_roughness: nvf_assets::nif_spawn::gloss_roughness(data.shininess),
-                metallic: 0.0,
-                reflectance,
-                uv_transform: quarter((st.rng.next_f32() * 4.0) as u32),
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            },
+            base: decal_base,
             extension: ForwardDecalMaterialExt { depth_fade_factor: if hit.actor.is_some() { data.depth.clamp(1.0, ACTOR_DEPTH) } else { data.depth.max(MIN_DEPTH) } },
         });
         let side = data.side(st.rng.next_f32());
@@ -601,13 +629,27 @@ mod tests {
     }
 
     fn emit_decal(world: &mut World, normal: Option<&str>, no_specular: bool) -> StandardMaterial {
+        emit_decal_height(world, normal, no_specular, None)
+    }
+
+    fn emit_decal_height(world: &mut World, normal: Option<&str>, no_specular: bool, height: Option<&str>) -> StandardMaterial {
         use bevy::ecs::system::RunSystemOnce;
         use fnv_combat::fx::{DecalData, Impact, TextureSet};
         let set = FormId(0x101);
         let impact = FormId(0x102);
-        let data = DecalData { color: [12, 34, 56], min_width: 4.0, max_width: 4.0, shininess: 20.0, depth: 9.0, ..default() };
+        let data = DecalData {
+            color: [12, 34, 56],
+            min_width: 4.0,
+            max_width: 4.0,
+            shininess: 20.0,
+            depth: 9.0,
+            parallax: height.is_some(),
+            parallax_scale: 1.0,
+            parallax_passes: 4,
+            ..default()
+        };
         let mut sfx = world.resource_mut::<Sfx>();
-        sfx.forms.texture_sets.insert(set, TextureSet { diffuse: Some("old.dds".into()), normal: normal.map(str::to_string), no_specular, decal: Some(data), ..default() });
+        sfx.forms.texture_sets.insert(set, TextureSet { diffuse: Some("old.dds".into()), normal: normal.map(str::to_string), parallax: height.map(str::to_string), no_specular, decal: Some(data), ..default() });
         sfx.forms.impacts.insert(impact, Impact { texture_set: Some(set), ..default() });
         let before = world.resource::<Decals>().placed;
         let mut hits = world.resource_mut::<Messages<ImpactFx>>();
@@ -676,4 +718,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_parallax_decal_takes_its_height_map_and_the_switch() {
+        use bevy::ecs::system::SystemState;
+        use bevy::render::render_resource::TextureFormat;
+        // One test turns the global switch: keep the other decal test out of it.
+        static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let (_inputs, mut world) = bc5_fixture::inputs();
+        world.insert_resource(owned_sfx());
+        world.init_resource::<Decals>();
+        world.init_resource::<Messages<ImpactFx>>();
+        world.init_resource::<Assets<ForwardDecalMaterial<StandardMaterial>>>();
+        world.spawn((WorldRoot, GlobalTransform::IDENTITY));
+        // Touch the texture through ModelCtx once so the fixture's VFS is the one read.
+        {
+            let mut state = SystemState::<ModelCtx>::new(&mut world);
+            let mut a = state.get_mut(&mut world).unwrap();
+            assert!(a.textures.get("old.dds", true, &a.data, &mut a.images, None).is_some());
+        }
+        let was = nvf_assets::parallax::enabled();
+        nvf_assets::parallax::set_enabled(true);
+        let on = emit_decal_height(&mut world, Some("old.dds"), true, Some("old_p.dds"));
+        let height = on.depth_map.as_ref().expect("the decal's TX04 height map");
+        let image = world.resource::<Assets<Image>>().get(height).unwrap();
+        assert_eq!(image.texture_descriptor.format, TextureFormat::R8Unorm);
+        // Stored gray 196 is high; Bevy's depth map is the inverse: 59.
+        assert_eq!(image.data.as_deref(), Some([59u8; 16].as_slice()));
+        assert!((on.parallax_depth_scale - nvf_assets::parallax::depth_scale(1.0)).abs() < 1e-6);
+        assert_eq!(on.max_parallax_layer_count, 4.0);
+        assert!(on.uv_transform != Affine2::IDENTITY, "the quarter still applies to the height map");
+        // Switch off: exactly as before, no height map at all.
+        nvf_assets::parallax::set_enabled(false);
+        let off = emit_decal_height(&mut world, Some("old.dds"), true, Some("old_p.dds"));
+        assert!(off.depth_map.is_none());
+        assert_eq!(off.parallax_depth_scale, StandardMaterial::default().parallax_depth_scale);
+        // On again: a missing file, a colour map and another size are all no-ops.
+        nvf_assets::parallax::set_enabled(true);
+        for name in ["missing_p.dds", "colour_p.dds", "small_p.dds"] {
+            let refused = emit_decal_height(&mut world, Some("old.dds"), true, Some(name));
+            assert!(refused.depth_map.is_none(), "{name}");
+            assert_eq!(refused.parallax_depth_scale, StandardMaterial::default().parallax_depth_scale, "{name}");
+        }
+        nvf_assets::parallax::set_enabled(was);
+    }
 }

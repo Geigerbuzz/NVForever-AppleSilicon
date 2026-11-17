@@ -696,6 +696,58 @@ picture is bit-identical.
   world-anchored patches that drift with the wind, none at night, and a picture that is
   identical with the switch off.
 
+### 3.15 Parallax height maps (`parallax`; on in `enhanced`)
+
+The native form of the reference list's "Parallax Shaders - Objects" (FRAMEWORKS-PARITY.md
+"Parallax"): a material whose textures carry the game's `_p` height map gets Bevy's
+parallax occlusion mapping from the vendored `bevy_pbr` (`StandardMaterial::depth_map`).
+Bricks, rubble, flagstones and the IMPACT decals' pitted surfaces shift with the view
+instead of staying painted on. Off (vanilla, or the settings row switched off), no material
+is built differently from before.
+
+- **Where the map is found.** The NIF's texture-set slot 3 (`nif_spawn::Props`, read as
+  slot 3 in `apply_property`) or, when the shader flags 11/28 ask for parallax and slot 3
+  is empty, the `_p.dds` beside the diffuse (`fnv_vfs::parallax_map_beside`). Decals use
+  their texture set's `TX04` when the decal data sets Parallax (`decals.rs`).
+- **The convention, checked against the data** (docs/spec-notes/nif.md, "Texture-set
+  slots"): slot 3 is documented as the height slot; `rubblepile02.nif` sets flag 11 and
+  names `RubblePile05_p.dds` there; `rwstairsstone01_nv.nif` sets flag 28 and names
+  `ImpactDecalConcrete01_P.dds` there, with `parallax_scale` 1.0 and
+  `parallax_max_passes` 4.0. The 19 `_p` files in the mods layer are DXT5 gray RGB (R, G
+  and B differ by at most 11 of 255, alpha unused), each the same size as its diffuse, and
+  the vanilla height maps' brightness follows the normal map's gradient (bright = high).
+  Bevy samples a *depth* map (white = deepest), so the loader stores `255 - luma` in one
+  R8 channel (`texture::TextureUsage::Height`). A file that is not gray, is another size,
+  or is missing is refused and the material is exactly as before.
+- **Values.** The stored `parallax_scale` controls the depth (1.0 → 0.03 of a texture
+  width, `nvf_assets::parallax::DEFAULT_DEPTH_SCALE`, a conservative fifth of Bevy's 0.1
+  default), the stored passes the layer count (4 in the game's data, clamped 4–12; 8 when
+  absent), with Bevy's occlusion method. These are our engineering choices, not the
+  original shader's constants [hypothesis].
+- **Tangents.** Bevy's parallax runs only on a mesh with tangents; the material path
+  generates them for a height-mapped shape even when it has no normal map. A shape with
+  no UVs or no triangle to derive tangents from is left without parallax.
+- **Switching.** The settings row Graphics > Parallax (or `--graphics-only parallax`, or
+  `--graphics enhanced`) sets `nvf_assets::parallax::set_enabled`; the switch is read when
+  a material is made, so like 16x anisotropic filtering it applies to the cells loaded
+  next, not to the materials already in memory. Test runs still default to vanilla.
+- **Cost (estimate, not a measurement).** Bevy's steep-parallax loop takes one height
+  fetch per layer plus one for the initial sample and one or two to refine: about
+  `layers + 3` fetches a fragment, so 7 fetches at the game's 4 passes and 11 at 8. At
+  3024×1964, a full screen of such a material would add roughly 1–2 ms [estimate from the
+  fetch count; no release build was run, see the disk budget note]. In the game only the
+  parallax-flagged rubble, flagstone and decal materials pay it, a small share of the
+  screen. Off, zero fetches: no `depth_map`, no tangents and no shader key.
+- **Tests (headless):** `nvf-assets` "a height map gives parallax and its absence or the
+  switch changes nothing" (slot 3, the sibling rule, no map, missing/colour/mismatched
+  size, switch off; 1 test), "a height map is one inverted channel and colour is
+  refused" (1), `nvforever` "parallax is enhanced and has its own key" (1), "a parallax
+  decal takes its height map and the switch" (1), plus `fnv-vfs` "the parallax map beside
+  a texture has p before the extension" (1), and the two value tests in `parallax.rs`:
+  7 new tests, all pass. The full `nvforever`
+  unit suite is 1,093 passed, 3 ignored; `nvf-assets` 185 passed with 2 pre-existing BC5
+  failures on this Bevy version (unrelated: `Image` rejects a 5×3 BC5 top level).
+
 ## 4. Tried and dropped
 
 - **Bevy `ContactShadows`** on the sun (16 steps, 40 units, thickness 12): the right effect on

@@ -541,7 +541,7 @@ mod tests {
         all.dedup();
         assert_eq!((n, all.len()), (41, 41));
         let effects = enhanced_keys();
-        assert_eq!(effects, ["ambient-occlusion", "fine-shadows", "bloom", "sharpen", "anisotropic", "light-shafts", "water-reflections"]);
+        assert_eq!(effects, ["ambient-occlusion", "fine-shadows", "bloom", "sharpen", "anisotropic", "light-shafts", "water-reflections", "parallax"]);
         for m in MAPPED {
             assert!(!effects.contains(&m.row), "{} is an enhanced effect", m.row);
             let (mut a, mut b) = (Graphics::preset(Look::Enhanced), Graphics::preset(Look::Vanilla));
@@ -853,6 +853,7 @@ mod tests {
         row!("water-mirror", water_mirror);
         row!("terrain-height-blend", terrain_height_blend, "--graphics, --graphics-only");
         row!("terrain-anti-tiling", terrain_anti_tiling, "--graphics, --graphics-only");
+        row!("parallax", parallax, "--graphics, --graphics-only");
         add_choice_list(
             app,
             Setting { key: ENHANCED_KEY, group: "Graphics", label: "e", note: "", switches: "", get: |_| false, set: |_, _| {}, slider: None },
