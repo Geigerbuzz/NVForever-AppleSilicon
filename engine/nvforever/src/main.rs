@@ -804,6 +804,21 @@ struct Args {
     /// switch of the settings page.
     #[arg(long, requires = "play")]
     weapon_feel: bool,
+    /// B42 Dropmag: a reload leaves the magazine it took out on the ground, holding the
+    /// rounds it had, and picking it up gives them back (`nvf_play::dropmag`); the
+    /// installed mod's meshes are used. Off: the engine reloads as before; a switch of the
+    /// settings page.
+    #[arg(long, requires = "play")]
+    drop_mag: bool,
+    /// JAM's damage numbers: the damage the player deals floats up over the actor hit
+    /// (`nvf_play::damage_numbers`). Off: nothing is drawn; a switch of the settings page.
+    #[arg(long, requires = "play")]
+    damage_numbers: bool,
+    /// JAM's bullet time: the mod's key slows the world while the player keeps its speed
+    /// and Action Points drain (`nvf_play::bullet_time`, its numbers from JustMods.ini).
+    /// Off: the clock is normal; a switch of the settings page.
+    #[arg(long, requires = "play")]
+    bullet_time: bool,
     /// Do not turn actors' heads to the player and to NPCs near them (head_look.rs,
     /// docs/spec-notes/actors.md §12).
     #[arg(long)]
@@ -1825,6 +1840,11 @@ fn main() -> AppExit {
             // The installed weapon-feel mods' own numbers (weapon_feel.rs), read once from
             // the mods overlay; the settings page can switch them on too.
             app.add_plugins(weapon_feel::WeaponFeelPlugin { on: args.weapon_feel });
+            // The installed DLL mods' feature gaps, native: B42 Dropmag, JAM's damage
+            // numbers and bullet time (DLL-COVERAGE.md). Each is its own switch.
+            app.add_plugins(nvf_play::dropmag::DropMagPlugin { on: args.drop_mag });
+            app.add_plugins(nvf_play::damage_numbers::DamageNumbersPlugin { on: args.damage_numbers });
+            app.add_plugins(nvf_play::bullet_time::BulletTimePlugin { on: args.bullet_time });
             app.insert_resource(nvf_play::aim_zoom::Scope3d { on: args.scope_3d, lens: false });
             app.add_plugins(decals::DecalsPlugin);
             app.add_plugins(knockouts::KnockoutsPlugin);

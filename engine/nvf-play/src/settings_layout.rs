@@ -74,6 +74,8 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Dialogue"), &["menu-pause", "dialogue-goodbye-hint", "dialogue-look", "dialogue-recentre", "dialogue-zoom", "lip-sync"]),
     section("Gameplay", Some("Reports"), &["send-reports", "reports-delete"]),
     section("Gameplay", Some("Camera"), &["detached-camera", "true-iron-sights", "first-person-body", "weapon-sway", "head-bob", "weapon-lower", "field-of-view", "viewmodel-field-of-view"]),
+    // The installed DLL mods, native (DLL-COVERAGE.md).
+    section("Gameplay", Some("Installed mods"), &["drop-mag", "damage-numbers", "bullet-time"]),
     // After the tab's other headings, so the rows above keep their places (#2662).
     section("Gameplay", Some("World"), &["grass-fire", "sound-cover"]),
     section("Display", Some("Screen"), &["resolution", "borderless", "monitor", "display-sync", "frame-cap", "physics-rate", "ui-scale", "menu-scale"]),
@@ -314,12 +316,15 @@ mod tests {
     /// FSR library row, #2242's upscaling counter row, #2317's Generated frames row, the viewmodel
     /// field of view row, the menu scale row, the Physics rate row and #2688's sound cover row), by
     /// the group it registers with.
-    const KNOWN: [(&str, &str); 116] = [
+    const KNOWN: [(&str, &str); 119] = [
         ("detached-camera", "Gameplay"),
         ("sound-cover", "Gameplay"),
         ("menu-pause", "Gameplay"),
         ("dialogue-goodbye-hint", "Gameplay"),
         ("reload-slows", "Gameplay"),
+        ("drop-mag", "Gameplay"),
+        ("damage-numbers", "Gameplay"),
+        ("bullet-time", "Gameplay"),
         ("grass-fire", "Gameplay"),
         ("music", "Gameplay"),
         ("voice", "Gameplay"),

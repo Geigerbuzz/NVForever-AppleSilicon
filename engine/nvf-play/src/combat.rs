@@ -506,6 +506,10 @@ pub struct ActorHit {
     pub by: Option<FormId>,
     /// The share of its maximum health the hit took (0 to 1; `crate::rumble`).
     pub share: f32,
+    /// The health damage it took, after armour and the part multiplier (`crate::damage_numbers`).
+    pub dealt: f32,
+    /// The hit was critical (`crate::damage_numbers` colours it).
+    pub critical: bool,
     /// A power attack broke through its block (`damage::against_block`): it staggers.
     pub guard_broken: bool,
     /// The weapon of the hit, when known (Meltdown, perk-entry-points.md §9).
@@ -3156,7 +3160,14 @@ pub(crate) fn fire(
     mut sounds: MessageWriter<PlaySound>,
     mut casings: MessageWriter<CasingFx>,
     mut loops: MessageWriter<LoopSound>,
-    (mut hud, mut vats, lens_sway, mut scaled): (Option<ResMut<HudMessage>>, Option<ResMut<crate::vats_mode::VatsMode>>, Option<Res<crate::aim_zoom::LensSway>>, MessageWriter<ScaledSound>),
+    (mut hud, mut vats, lens_sway, mut scaled, mut mags, dropmag): (
+        Option<ResMut<HudMessage>>,
+        Option<ResMut<crate::vats_mode::VatsMode>>,
+        Option<Res<crate::aim_zoom::LensSway>>,
+        MessageWriter<ScaledSound>,
+        MessageWriter<crate::dropmag::MagDropped>,
+        Option<ResMut<crate::dropmag::DropMag>>,
+    ),
 ) {
     let dt = time.delta_secs();
     let c = &mut *c;
@@ -3669,6 +3680,17 @@ pub(crate) fn fire(
             }
             Event::ReloadStarted => {
                 anim.reloads += 1;
+                // B42 Dropmag: the magazine the reload takes out leaves the gun. Its
+                // rounds come out of the carried ammo and go on the dropped reference,
+                // so picking it up puts them back (crate::dropmag).
+                if let Some(dm) = dropmag.as_deref().filter(|d| d.enabled && !c.self_ammo) {
+                    if let Some(ammo) = c.ammo {
+                        if let Some(plan) = crate::dropmag::plan_and_take(&mut sim, ammo, cycle, dm.one_in_chamber) {
+                            cycle.magazine = plan.left;
+                            mags.write(crate::dropmag::MagDropped { weapon: id, ammo: Some(ammo), rounds: plan.rounds, empty: plan.empty });
+                        }
+                    }
+                }
                 match cycle.timing.rounds {
                     Some(r) => info!("combat: reloading round by round (opens {:.2} s, {:.2} s a round, closes {:.2} s)", r.open, r.round, r.close),
                     None => debug!("combat: reloading"),
@@ -4185,7 +4207,7 @@ fn hit_actor(
         if mine {
             feedback.target = Some((name, r.health as f32, r.max_health as f32, 0.0));
         }
-        hit = Some(ActorHit { form_id: target.0, died: r.died, knocked_out: r.knocked_out, location: info.location, crippled: r.crippled, part_crippled: r.limb.is_some_and(|(_, c)| c <= 0.0), torso_crippled, by: info.attacker, share: if r.max_health > 0.0 { (r.dealt / r.max_health) as f32 } else { 0.0 }, guard_broken, weapon: info.weapon });
+        hit = Some(ActorHit { form_id: target.0, died: r.died, knocked_out: r.knocked_out, location: info.location, crippled: r.crippled, part_crippled: r.limb.is_some_and(|(_, c)| c <= 0.0), torso_crippled, by: info.attacker, share: if r.max_health > 0.0 { (r.dealt / r.max_health) as f32 } else { 0.0 }, dealt: r.dealt as f32, critical: info.critical, guard_broken, weapon: info.weapon });
     }
     Some((r, hit))
 }

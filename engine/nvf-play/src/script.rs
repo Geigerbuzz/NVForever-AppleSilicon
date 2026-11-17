@@ -1765,6 +1765,7 @@ fn time_multiplier(
     scale: Option<Res<ClockScale>>,
     (vats, wheel): (Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::weapon_wheel::WeaponWheel>>),
     kill_cam: Option<Res<crate::kill_cam::KillCam>>,
+    bullet: Option<Res<crate::bullet_time::BulletTime>>,
     sound: Option<ResMut<crate::audio_out::SoundSpeed>>,
     mut clock: ResMut<Time<Virtual>>,
     mut player_scale: ResMut<PlayerTimeScale>,
@@ -1787,13 +1788,13 @@ fn time_multiplier(
     }
     // A VATS camera shot's Player time multiplier: the player against the world it slows
     // (`kill_cam::KillCam::player_scale`).
-    let exempt = 1.0 / turbo.max(0.01) * kill_cam.as_deref().and_then(|k| k.player_scale()).unwrap_or(1.0);
+    let exempt = 1.0 / turbo.max(0.01) * kill_cam.as_deref().and_then(|k| k.player_scale()).unwrap_or(1.0) * bullet.as_deref().map_or(1.0, |b| b.player_scale());
     if (player_scale.0 - exempt).abs() > 1e-6 {
         player_scale.0 = exempt;
     }
     // A kill camera's shot sets the world's speed in place of VATS mode's (vats-mode.md §19).
     let vats_scale = kill_cam.and_then(|k| k.time_scale()).unwrap_or_else(|| vats.map_or(1.0, |v| v.time_scale()));
-    let engine = scale.map_or(1.0, |s| s.0.max(0.0)) * vats_scale * wheel.map_or(1.0, |w| w.time_scale()) * turbo;
+    let engine = scale.map_or(1.0, |s| s.0.max(0.0)) * vats_scale * wheel.map_or(1.0, |w| w.time_scale()) * bullet.as_deref().map_or(1.0, |b| b.time_scale()) * turbo;
     let want = asked * engine;
     if (clock.relative_speed() - want).abs() > 1e-6 {
         clock.set_relative_speed(want);

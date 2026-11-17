@@ -252,6 +252,7 @@ fn sync_drawn(
     mut models: ModelCtx,
     mut not_drawn: Local<BTreeSet<(FormId, u8)>>,
     phys: Option<Res<crate::phys::PhysState>>,
+    mags: Option<Res<crate::dropmag::DropMag>>,
 ) {
     let loaded: HashMap<RenderCell, (Entity, Vec3)> = cells.iter().map(|(e, c, t)| (*c, (e, t.translation))).collect();
     // Drawn under a cell entity that is gone (render streaming, door travel: the root
@@ -302,17 +303,20 @@ fn sync_drawn(
         if not_drawn.contains(&(base, mods)) {
             continue;
         }
-        if !created_draws_model(&d, &sim.world, base, mods) {
+        if mags.as_deref().and_then(|m| m.model(id)).is_none() && !created_draws_model(&d, &sim.world, base, mods) {
             info!("dropped reference 0x{id:08X}: base {base} draws nothing (a marker, or a type with no model in the world)");
             not_drawn.insert((base, mods));
             continue;
         }
-        let Some(path) = created_model_path(&d, &sim.world, base, mods) else {
-            warn_once!("dropped reference 0x{id:08X}: base {base} has no model to draw");
-            continue;
+        let path = match mags.as_deref().and_then(|m| m.model(id)) {
+            Some(p) => p.to_string(),
+            None => match created_model_path(&d, &sim.world, base, mods) {
+                Some(p) => p,
+                None => continue,
+            },
         };
         let original = sim.world.temporary_scene_base(base).map_or(base,|descriptor|descriptor.original);
-        let swaps = model_swaps(&d, original, mods);
+        let swaps = if mags.as_deref().is_some_and(|m| m.model(id).is_some()) { Vec::new() } else { model_swaps(&d, original, mods) };
         let Some(model) = models.model_swapped(&path, false, &swaps) else {
             warn_once!("dropped reference 0x{id:08X}: model {path} could not be loaded");
             continue;

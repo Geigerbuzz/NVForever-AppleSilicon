@@ -247,7 +247,7 @@ mod tests {
     }
 
     fn hit(form_id: u32, died: bool) -> ActorHit {
-        ActorHit { form_id, died, knocked_out: false, location: 0, crippled: false, part_crippled: false, torso_crippled: false, by: None, share: 0.5, guard_broken: false, weapon: None }
+        ActorHit { form_id, died, knocked_out: false, location: 0, crippled: false, part_crippled: false, torso_crippled: false, by: None, share: 0.5, dealt: 1.0, critical: false, guard_broken: false, weapon: None }
     }
 
     /// A grenade rifle round's impact kills and its blast lands on the corpse in the same
