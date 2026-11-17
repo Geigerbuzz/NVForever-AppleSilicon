@@ -50,6 +50,37 @@ fn the_reference_keys_become_the_rows() {
     assert_eq!(t.rad_decimals, 3);
 }
 
+/// Keys outside the reference list that name the task's behaviours (jump/fall, reload,
+/// fights, V.A.T.S., sights, HUD, time-scaled minigames) are read too.
+#[test]
+fn named_examples_outside_the_reference_list_are_read() {
+    let ini = Ini::parse(
+        "[Tweaks]\n\
+         bSpeedMultScalesJumpHeight = 1\n\
+         bKeepFallHeightOnLoad = 1\n\
+         bDisableReloadingNonEmptyClip = 1\n\
+         bReloadJamsAffectedByAgility = 1\n\
+         bHostilesPrioritizePlayer = 1\n\
+         bKeepCrosshairWhenAiming = 1\n\
+         bFirstPersonVATS = 1\n\
+         bDisableWeaponFOV = 1\n\
+         bTimescaleAffectsMinigames = 1\n\
+         bHUDMarkerNameIndicator = 1\n",
+    );
+    let mut t = TweakSettings::default();
+    assert_eq!(apply(&ini, &mut t).wired, 10);
+    assert!(t.game.speed_scales_jump);
+    assert!(t.keep_fall_height_on_load);
+    assert!(t.game.reload_only_when_empty);
+    assert!(t.game.jam_at_reload_pace);
+    assert!(t.game.hostiles_prefer_player);
+    assert!(t.crosshair_when_aiming);
+    assert!(t.first_person_vats);
+    assert!(t.no_sight_zoom);
+    assert!(t.game.minigames_timescale);
+    assert!(t.hud_marker_name);
+}
+
 #[test]
 fn a_missing_key_changes_nothing() {
     let ini = Ini::parse("[Tweaks]\nbVatsExitKey = 1\n");

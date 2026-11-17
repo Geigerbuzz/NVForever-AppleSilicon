@@ -132,10 +132,11 @@ pub struct Applied {
 /// tab. Every other key is left alone: its feature is already the engine's behaviour, is
 /// not on this platform, or needs the plugin's own files (docs/design/tweaks.md).
 pub fn apply(ini: &Ini, t: &mut TweakSettings) -> Applied {
-    // The switches first: 56 of the reference INI's 103 keys, each the same as a row of
-    // the Tweaks tab (docs/design/tweaks.md's "VNV on" rows).
+    // The switches first: 53 of the reference INI's 103 keys, each the same as a row of
+    // the Tweaks tab (docs/design/tweaks.md's "VNV on" rows), and the ten named extras
+    // outside that list (EXTRA_SWITCHES).
     let mut wired = 0;
-    for (key, apply) in SWITCHES {
+    for (key, apply) in SWITCHES.iter().chain(EXTRA_SWITCHES) {
         if let Some(on) = ini.switch(key) {
             apply(t, on);
             wired += 1;
@@ -259,6 +260,24 @@ const SWITCHES: &[(&str, Switch)] = &[
     ("bimprovedweather", |t, on| t.improved_weather = on),
     ("bvatsstopfollowingdeadtargets", |t, on| t.vats_stop_following_dead = on),
     ("bweaponimpacteffects", |t, on| t.game.weapon_impacts = on),
+];
+
+/// Switch keys outside the reference modlist's set that the same player's INI may carry,
+/// and whose behaviour the engine already has as a row: the jump and fall rules, reload
+/// and jam pace, fight targets, V.A.T.S.'s view, the iron-sight zoom and the HUD's place
+/// name. Each is a real key in the plugin's readme/`AllTweaks.json` and a row in
+/// `tweaks.rs` (docs/design/tweaks.md).
+const EXTRA_SWITCHES: &[(&str, Switch)] = &[
+    ("bspeedmultscalesjumpheight", |t, on| t.game.speed_scales_jump = on),
+    ("bkeepfallheightonload", |t, on| t.keep_fall_height_on_load = on),
+    ("bdisablereloadingnonemptyclip", |t, on| t.game.reload_only_when_empty = on),
+    ("breloadjamsaffectedbyagility", |t, on| t.game.jam_at_reload_pace = on),
+    ("bhostilesprioritizeplayer", |t, on| t.game.hostiles_prefer_player = on),
+    ("bkeepcrosshairwhenaiming", |t, on| t.crosshair_when_aiming = on),
+    ("bfirstpersonvats", |t, on| t.first_person_vats = on),
+    ("bdisableweaponfov", |t, on| t.no_sight_zoom = on),
+    ("btimescaleaffectsminigames", |t, on| t.game.minigames_timescale = on),
+    ("bhudmarkernameindicator", |t, on| t.hud_marker_name = on),
 ];
 
 #[cfg(test)]

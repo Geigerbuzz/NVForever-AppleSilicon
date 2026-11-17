@@ -679,7 +679,9 @@ player saved here still wins. The **55 reference-modlist keys** whose feature is
 already a row are read, with the six option values those rows take (the two dialogue
 multipliers, `fAttackDebounceTime`, `fDuration`,
 `fFastTravelWeatherChangeDistanceThreshold`, `sFormat`); the catalogue's **VNV on**
-column is the key set. A key whose feature the engine already behaves as, needs the
+column is the key set. Ten named keys outside that list are read too (jump and fall,
+reload and jam pace, fight targets, V.A.T.S.'s view, the iron-sight zoom, the HUD's
+place name): **65 keys, 71 INI lines**. A key whose feature the engine already behaves as, needs the
 plugin's own menu files, or fixes a bug of the original is not a setting and is left
 out (the reasons are in the catalogue). `bMultiINISupport` reads
 `Data\NVSE\Plugins\Tweaks\INIs\*.ini` over the main file in name order (hypothesis: the
