@@ -57,6 +57,43 @@ pub struct AnimFolders {
     warned: HashSet<String>,
 }
 
+/// The replacement file for the clip candidate `candidate` (a name relative to the
+/// rig's folder, `locomotion\mtforward.kf`), among the override `files` that carry its
+/// file name. A file whose path ends as the candidate does (`locomotion\female\
+/// mtforward.kf`) beats one that only shares the name, so a folder with `male` and
+/// `female` files gives each body its own; among equals the later file (the stack's
+/// top) wins. The answer is a path under `meshes`, as the model reader wants it.
+///
+/// kNVSE names a replacement after the clip it replaces, and the mods' folders follow
+/// it: IronSightsRecoilAnimations' `_1stPerson\1hpAttackRightIS.kf` is the iron-sight
+/// form of `1hpattackrightis.kf` (docs/design/knvse-anim.md §5) [documented:
+/// SetActorAnimationPath, "the anim group that is overridden is specified in the KF
+/// file"; hypothesis: the file's name, as in the folders]. The player body's first and
+/// third person rigs ask this for each clip choice (`nvforever` `player_body::Rig::clip`).
+pub fn replacement(candidate: &str, files: &[String]) -> Option<String> {
+    let c = candidate.to_ascii_lowercase();
+    let name = c.rsplit('\\').next().unwrap_or(&c);
+    let tail = format!("\\{c}");
+    let wanted = sex(&c);
+    let same: Vec<&String> = files.iter().filter(|p| p.rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case(name))).collect();
+    let pick = same.iter().rev().find(|p| p.to_ascii_lowercase().ends_with(&tail)).or_else(|| wanted.and_then(|w| same.iter().rev().find(|p| sex(&p.to_ascii_lowercase()) == Some(w)))).or_else(|| same.iter().rev().next())?;
+    Some(format!("meshes\\{pick}"))
+}
+
+/// Whether a path names the female body's folder (`female`, `_female`); `None` for a
+/// path with neither (`_1stPerson`, `locomotion\mtidle.kf`). Mods spell the skeleton
+/// folders `_male`/`_female`, the body's own candidates `locomotion\male\…`
+/// [observed: kNVSE AnimGroupOverride folders and `fnv_actor::player_clips`].
+fn sex(path: &str) -> Option<bool> {
+    path.split(['\\', '/']).find_map(|part| {
+        match part.trim_start_matches('_').to_ascii_lowercase().as_str() {
+            "female" => Some(true),
+            "male" => Some(false),
+            _ => None,
+        }
+    })
+}
+
 /// An entry's `form`: one hex ID or a list of them [observed: both, 254 lists].
 fn form_ids(v: Option<&Json>) -> Vec<u32> {
     let one = |v: &Json| match v {

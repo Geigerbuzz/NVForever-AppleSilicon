@@ -1008,6 +1008,24 @@ pub fn tweaks(world: &World) -> TweakSettings {
     world.get_resource::<TweakSettings>().cloned().unwrap_or_default()
 }
 
+/// Seed the Tweaks tab from Stewie's Tweaks' own INI, once, before NVForever.ini's rows
+/// are applied: a stored row still wins. A missing file leaves every row at its own
+/// default (the plugin is not installed, or its INI was never generated).
+fn seed_from_stewie_ini(world: &mut World) {
+    let Some(data) = world.get_resource::<nvf_assets::GameData>() else { return };
+    let Some((text, files)) = crate::tweaks_ini::read(data) else { return };
+    let ini = crate::tweaks_ini::Ini::parse(&text);
+    let Some(mut t) = world.get_resource_mut::<TweakSettings>() else { return };
+    let applied = crate::tweaks_ini::apply(&ini, &mut t);
+    info!(
+        "stewie ini: {} of {} key(s) wired from {} ({} file(s))",
+        applied.wired,
+        applied.keys,
+        crate::tweaks_ini::FILE,
+        files
+    );
+}
+
 /// An on/off row of the Tweaks tab for the field `$($f).+` of [`TweakSettings`].
 macro_rules! switch {
     ($app:expr, $key:literal, $label:literal, $note:literal, $($f:ident).+) => {
@@ -1158,6 +1176,9 @@ impl Plugin for TweaksPlugin {
         crate::save::add_save_hook(app, HIDE_HUD_SAVE_HOOK);
         app.init_resource::<TweakSettings>()
             .init_resource::<ItemPlaces>()
+            // Stewie's Tweaks' own INI is the starting values, before NVForever.ini's
+            // rows are applied (docs/design/tweaks.md, "Next").
+            .add_systems(PostStartup, seed_from_stewie_ini.before(crate::settings::apply_stored))
             .add_systems(Update, remember_item_places.after(crate::menu::MenuSystems))
             .add_systems(Update, sync.in_set(crate::PlaySet::Input))
             .add_systems(Update, (keys, drop_weapon, radio_volume_keys, last_weapon, hold_breath, repeat_activate, toggle_sight, place_marker_here, clear_near_marker, hide_hud_key, skip_radio_song, toggle_device).in_set(crate::PlaySet::Input))

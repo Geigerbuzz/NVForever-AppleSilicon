@@ -670,11 +670,23 @@ level-up menu, the terminal's timers) are kept in `fnv_game::tweaks` too, so no 
 needs another parameter; the catalogue's notes say where NVForever already does what a
 tweak asks ("already so").
 
-## Next
+## The player's own INI (2026-11-17)
 
-The "to do" rows, the ones Viva New Vegas turns on first. Not yet: reading a player's
-own `nvse_stewie_tweaks.ini` as the starting values (it would need the INI read from the
-game's Data folder, read-only).
+`engine/nvf-play/src/tweaks_ini.rs` reads `Data\NVSE\Plugins\nvse_stewie_tweaks.ini`
+(read-only, through the game's VFS, so the mods layer and Data both count) once at
+start-up and puts it into [`TweakSettings`] before NVForever.ini's rows: a row the
+player saved here still wins. The **55 reference-modlist keys** whose feature is
+already a row are read, with the six option values those rows take (the two dialogue
+multipliers, `fAttackDebounceTime`, `fDuration`,
+`fFastTravelWeatherChangeDistanceThreshold`, `sFormat`); the catalogue's **VNV on**
+column is the key set. A key whose feature the engine already behaves as, needs the
+plugin's own menu files, or fixes a bug of the original is not a setting and is left
+out (the reasons are in the catalogue). `bMultiINISupport` reads
+`Data\NVSE\Plugins\Tweaks\INIs\*.ini` over the main file in name order (hypothesis: the
+readme gives no order). A missing file changes nothing; the read is logged as
+`stewie ini: N of M key(s) wired`. Tests: `cargo test -p nvf-play --lib tweaks_ini`
+(7). The installed `StewieTweaks/` folder ships no INI (the plugin generates it on
+Windows), so the values in a player's file are the only source; none are invented.
 
 ## Catalogue
 

@@ -143,6 +143,7 @@ pub mod terminal;
 pub mod tiles;
 pub mod tutorial_menu;
 pub mod tweaks;
+pub mod tweaks_ini;
 pub mod ui_pointer;
 pub mod credits;
 mod test_aid;

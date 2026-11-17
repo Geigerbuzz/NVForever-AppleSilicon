@@ -691,13 +691,9 @@ impl Rig {
         // `male` and `female` files gives each body its own; among equals the later file
         // (the stack's top) wins.
         let replaced = key.candidates().into_iter().find_map(|c| {
-            let c = c.to_ascii_lowercase();
-            let name = c.rsplit('\\').next().unwrap_or(&c);
-            let found = self.overrides.get(name)?;
-            let tail = format!("\\{c}");
-            let other_sex = if c.contains("female\\") { "\\male\\" } else { "\\female\\" };
-            let pick = found.iter().rev().find(|p| p.to_ascii_lowercase().ends_with(&tail)).or_else(|| found.iter().rev().find(|p| !p.to_ascii_lowercase().contains(other_sex)));
-            pick.map(|p| format!("meshes\\{p}"))
+            let name = c.to_ascii_lowercase();
+            let found = self.overrides.get(name.rsplit('\\').next().unwrap_or(&name))?;
+            fnv_game::nvse_anim_folders::replacement(&c, found)
         });
         let mut path = replaced.filter(|p| ctx.models.data.vfs.exists(p)).or_else(|| key.candidates().into_iter().map(|c| format!("{}{c}", self.folder)).find(|p| ctx.models.data.vfs.exists(p)));
         // A grip clip may carry the weapon's name after its number

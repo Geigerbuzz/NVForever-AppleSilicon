@@ -91,6 +91,36 @@ fn q(g: &mut Game, body: &str) {
     g.run_query(&format!("Begin Function {{ }}\n{body}\nEnd\n"), Default::default()).unwrap_or_else(|e| panic!("{body}: {e}"));
 }
 
+/// A packed mod's own clips reach the clip choice the first person rig asks for:
+/// IronSightRecoilAnimations ships `_1stPerson\1hpAttackRightIS.kf` and
+/// `_1stPerson\1hpAimIS.kf`, the iron-sight forms of `1hpattackrightis.kf` and
+/// `1hpaimis.kf` (the file names `fnv_actor::player_clips` builds). The selection is
+/// the engine's (`nvforever` `player_body::Rig::clip`), and its rule is here so a
+/// headless test covers it.
+#[test]
+fn a_mods_own_clip_is_picked_for_the_rigs_candidate() {
+    use fnv_game::nvse_anim_folders::replacement;
+    let files: Vec<String> = [
+        "AnimGroupOverride\\IronSightsRecoilAnimations\\_1stPerson\\1hpAimIS.kf",
+        "AnimGroupOverride\\IronSightsRecoilAnimations\\_1stPerson\\1hpAttack3IS.kf",
+        "AnimGroupOverride\\IronSightsRecoilAnimations\\_1stPerson\\1hpAttackLoopIS.kf",
+        "AnimGroupOverride\\IronSightsRecoilAnimations\\_1stPerson\\1hpAttackRightIS.kf",
+        "AnimGroupOverride\\IronSightsRecoilAnimations\\_1stPerson\\2hrAimIS.kf",
+        "AnimGroupOverride\\IronSightsRecoilAnimations\\_Male\\2hrJumpLoopLeft.kf",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert_eq!(replacement("1hpattackrightis.kf", &files).as_deref(), Some("meshes\\AnimGroupOverride\\IronSightsRecoilAnimations\\_1stPerson\\1hpAttackRightIS.kf"));
+    assert_eq!(replacement("1hpaimis.kf", &files).as_deref(), Some("meshes\\AnimGroupOverride\\IronSightsRecoilAnimations\\_1stPerson\\1hpAimIS.kf"));
+    // A candidate no file replaces falls through to the rig's own folder.
+    assert_eq!(replacement("1hpattackright.kf", &files), None);
+    // Each body's file wins over the other sex's, whatever their order.
+    let sexed = vec!["AnimGroupOverride\\Gun\\_male\\Locomotion\\mtidle.kf".to_string(), "AnimGroupOverride\\Gun\\_female\\Locomotion\\mtidle.kf".to_string()];
+    assert_eq!(replacement("locomotion\\female\\mtidle.kf", &sexed).as_deref(), Some("meshes\\AnimGroupOverride\\Gun\\_female\\Locomotion\\mtidle.kf"));
+    assert_eq!(replacement("locomotion\\male\\mtidle.kf", &sexed).as_deref(), Some("meshes\\AnimGroupOverride\\Gun\\_male\\Locomotion\\mtidle.kf"));
+}
+
 #[test]
 fn folder_overrides_follow_the_weapon_and_the_condition() {
     files();
