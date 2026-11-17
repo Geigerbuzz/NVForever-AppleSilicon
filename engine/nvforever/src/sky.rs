@@ -276,6 +276,10 @@ pub struct SkyState {
     pub prev: Option<Weather>,
     /// Progress of the fade from `prev` to `weather` (1 = done).
     pub fade: f32,
+    /// Climate Control's / Longer Weather Transitions' multiplier of every weather
+    /// fade's length (1: the WTHR's Trans Delta) [hypothesis: the optional mod's factor
+    /// of 20, wired by `nvforever::framework_settings`].
+    pub transition_scale: f32,
     /// The climate's weathers with their gates, when the weather follows the climate
     /// (no --weather).
     choices: Vec<Choice>,
@@ -511,6 +515,7 @@ impl SkyState {
             keep_once: false,
             prev: None,
             fade: 1.0,
+            transition_scale: 1.0,
             choices,
             image_space,
             adapters,
@@ -876,7 +881,7 @@ impl SkyState {
     /// Advance a weather fade by `hours` of game time.
     fn advance_fade(&mut self, hours: f32) {
         if self.prev.is_some() {
-            let length = self.weather.transition_seconds() * GAME_HOURS_PER_SECOND;
+            let length = fnv_game::ext_frameworks::scaled_transition_seconds(self.weather.transition_seconds(), self.transition_scale) * GAME_HOURS_PER_SECOND;
             self.fade = if length > 0.0 { (self.fade + hours / length).min(1.0) } else { 1.0 };
             if self.fade >= 1.0 {
                 self.prev = None;
@@ -2410,6 +2415,7 @@ mod tests {
             keep_once: false,
             prev: None,
             fade: 1.0,
+            transition_scale: 1.0,
             choices: vec![choice(SAVED), choice(2)],
             image_space: None,
             adapters: HashMap::new(),
@@ -2478,6 +2484,7 @@ mod tests {
             keep_once: false,
             prev: None,
             fade: 1.0,
+            transition_scale: 1.0,
             choices: vec![Choice { weather: weather(LISTED), chance: 100, global: None }, Choice { weather: weather(GATED), chance: 100, global: Some(gate) }],
             image_space: None,
             adapters: HashMap::new(),

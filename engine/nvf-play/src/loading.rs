@@ -92,6 +92,62 @@ pub struct CoverRequest {
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub struct Uncover;
 
+/// What asked for a travel, which decides the screen fade Better Transitions' two
+/// GameSettings set (`ScreenFade`). A script's MoveTo is not a transition the mod fades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TravelKind {
+    /// A load door, the player's own (`Loading::arriving`).
+    #[default]
+    Door,
+    /// The Pip-Boy's map or a fast-travel marker.
+    FastTravel,
+    /// A script's MoveTo/PositionCell: no fade.
+    Script,
+}
+
+/// How long the picture fades to black and back around a loading screen (Better
+/// Transitions' fDoorFadeToBlackFadeSeconds and fFastTravelFadeToBlackFadeSeconds).
+/// The defaults are 0: a run without the engine's framework settings (a test, a headless
+/// run) keeps the old instant screen. nvforever sets them from the INI and the
+/// GameSettings every frame (`framework_settings`).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScreenFade {
+    pub door_seconds: f32,
+    pub fast_travel_seconds: f32,
+}
+
+impl ScreenFade {
+    /// How long a travel of this kind fades, seconds.
+    pub fn seconds(&self, kind: TravelKind) -> f32 {
+        match kind {
+            TravelKind::Door => self.door_seconds.max(0.0),
+            TravelKind::FastTravel => self.fast_travel_seconds.max(0.0),
+            TravelKind::Script => 0.0,
+        }
+    }
+}
+
+/// A travel waiting for the picture to fade to black.
+#[derive(Debug, Clone, Copy)]
+struct FadeOut {
+    travel: Travel,
+    since: f64,
+    duration: f32,
+    to: Option<Destination>,
+    plain: bool,
+}
+
+/// The picture fading back in after a screen.
+#[derive(Debug, Clone, Copy)]
+struct FadeIn {
+    since: f64,
+    duration: f32,
+}
+
+/// The black a screen fade draws (one node above the loading screen).
+#[derive(Component)]
+struct ScreenFadeRoot;
+
 /// The trip a loading screen is up for.
 #[derive(Debug, Clone, Copy)]
 struct Trip {
@@ -136,6 +192,12 @@ pub struct Loading {
     plain_once: bool,
     waiting_click: bool,
     trip: Option<Trip>,
+    /// What asked for the trip (`TravelKind`), for the screen fade.
+    pub travel_kind: TravelKind,
+    /// A travel held while the picture fades to black.
+    fade_out: Option<FadeOut>,
+    /// The picture fading back in after a screen came down.
+    fade_in: Option<FadeIn>,
     /// The start of the run, held until the world can be played ([`StartCover`]).
     start: Option<StartHold>,
     /// Actors around the player whose parts are still being read, so they are not drawn
@@ -248,7 +310,13 @@ impl LoadPhases {
 impl Loading {
     /// Whether a loading screen is up.
     pub fn active(&self) -> bool {
-        self.trip.is_some() || self.cover || self.start.is_some()
+        self.trip.is_some() || self.cover || self.start.is_some() || self.fade_out.is_some() || self.fade_in.is_some()
+    }
+
+    /// The next travel is of this kind: a door, a fast travel or a script's move
+    /// (`activate`, the Pip-Boy's map, `script`).
+    pub fn plan_travel(&mut self, kind: TravelKind) {
+        self.travel_kind = kind;
     }
 
     /// Whether the start's screen is up ([`StartCover`]). Its time counts on no test
@@ -302,6 +370,7 @@ pub struct LoadingPlugin;
 impl Plugin for LoadingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Loading>()
+            .init_resource::<ScreenFade>()
             .init_resource::<Look>()
             .add_message::<TravelRequest>()
             .add_message::<CoverRequest>()
@@ -311,7 +380,7 @@ impl Plugin for LoadingPlugin {
                 PreUpdate,
                 hold_input.after(bevy::input::InputSystems).after(crate::pad::menu_keys).after(crate::test_aid::real_presses).before(bevy::ui::UiSystems::Focus),
             )
-            .add_systems(Update, (send.in_set(PlaySet::Input), (begin_start, begin, hold, look::fit_tip, look::turn_emblem).chain().in_set(PlaySet::Sync)))
+            .add_systems(Update, (send.in_set(PlaySet::Input), (begin_start, begin, hold, fade_step, look::fit_tip, look::turn_emblem).chain().in_set(PlaySet::Sync)))
             .add_systems(Last, finish);
     }
 }
@@ -408,7 +477,8 @@ fn begin_start(
     loading.picture_hold = Some(std::time::Instant::now());
 }
 
-/// A travel was asked for: bring the screen up and hold the game.
+/// A travel was asked for: fade the picture out (Better Transitions) and bring the screen
+/// up, or bring it up at once when no fade is asked for.
 #[allow(clippy::too_many_arguments)]
 fn begin(
     mut commands: Commands,
@@ -419,8 +489,23 @@ fn begin(
     mut clock: ResMut<Time<Virtual>>,
     mut next: ResMut<NextState<PlayState>>,
     mut art: Art,
+    fade: Option<Res<ScreenFade>>,
 ) {
     let Some(TravelRequest(travel)) = requests.read().last().copied() else { return };
+    let seconds = fade.as_deref().map_or(0.0, |f| f.seconds(loading.travel_kind));
+    if loading.fade_out.is_some() {
+        // Values read while `fade_out` is not borrowed mutably (the borrow checker).
+        let to = (!std::mem::take(&mut loading.generic_next)).then(|| destination(&travel, *location));
+        let plain = loading.plain_going_out && location.interior.is_some() && travel.destination(*location).interior.is_none();
+        if let Some(out) = loading.fade_out.as_mut() {
+            // Another travel while the picture fades: it replaces the one waiting.
+            out.travel = travel;
+            out.to = to;
+            out.plain = plain;
+            out.duration = seconds;
+            return;
+        }
+    }
     if let Some(trip) = loading.trip.as_mut() {
         // Another travel under the screen that is up: it replaces the one waiting, or
         // goes out next frame.
@@ -438,11 +523,81 @@ fn begin(
         return;
     }
     let to = (!std::mem::take(&mut loading.generic_next)).then(|| destination(&travel, *location));
-    loading.plain_once = loading.plain_going_out && location.interior.is_some() && travel.destination(*location).interior.is_none();
+    let plain = loading.plain_going_out && location.interior.is_some() && travel.destination(*location).interior.is_none();
+    loading.plain_once = plain;
+    if seconds > 0.0 {
+        // The world stays on screen while it fades; `fade_step` puts the screen up under
+        // the black when the fade is done.
+        info!("loading screen: the picture fades to black over {seconds:.2} s (Better Transitions)");
+        loading.fade_out = Some(FadeOut { travel, since: real.elapsed_secs_f64(), duration: seconds, to, plain });
+        spawn_black(&mut commands, 0.0);
+        clock.pause();
+        next.set(PlayState::Loading);
+        return;
+    }
     spawn_screen(&mut commands, &mut loading, &mut art, to.as_ref());
     clock.pause();
     next.set(PlayState::Loading);
     loading.trip = Some(Trip { travel, sent: false, frames: 0, started: real.elapsed_secs_f64(), ready: None });
+}
+
+/// One frame of a screen fade: raise the black on the way out, put the loading screen up
+/// when it is black, and lower it on the way in.
+#[allow(clippy::too_many_arguments)]
+fn fade_step(
+    mut commands: Commands,
+    mut loading: ResMut<Loading>,
+    real: Res<Time<Real>>,
+    mut art: Art,
+    mut screens: Query<(Entity, &mut BackgroundColor), With<ScreenFadeRoot>>,
+) {
+    let now = real.elapsed_secs_f64();
+    if let Some(out) = loading.fade_out.take() {
+        let p = ((now - out.since) / f64::from(out.duration.max(0.001))).clamp(0.0, 1.0) as f32;
+        let alpha = fnv_game::ext_frameworks::fade_alpha(p, true);
+        let mut drawn = Vec::new();
+        for (e, mut colour) in &mut screens {
+            colour.0 = Color::srgba(0.0, 0.0, 0.0, alpha);
+            drawn.push(e);
+        }
+        if p < 1.0 {
+            loading.fade_out = Some(out);
+            return;
+        }
+        for e in drawn {
+            commands.entity(e).despawn();
+        }
+        loading.plain_once = out.plain;
+        spawn_screen(&mut commands, &mut loading, &mut art, out.to.as_ref());
+        loading.trip = Some(Trip { travel: out.travel, sent: false, frames: 0, started: now, ready: None });
+        return;
+    }
+    let Some(fade) = loading.fade_in.as_mut() else { return };
+    let p = ((now - fade.since) / f64::from(fade.duration.max(0.001))).clamp(0.0, 1.0) as f32;
+    let alpha = fnv_game::ext_frameworks::fade_alpha(p, false);
+    let mut drawn = Vec::new();
+    for (e, mut colour) in &mut screens {
+        colour.0 = Color::srgba(0.0, 0.0, 0.0, alpha);
+        drawn.push(e);
+    }
+    if p >= 1.0 {
+        for e in drawn {
+            commands.entity(e).despawn();
+        }
+        loading.fade_in = None;
+    }
+}
+
+/// A full-window black above the world (below the loading screen's own root) that a
+/// screen fade raises or lowers.
+fn spawn_black(commands: &mut Commands, alpha: f32) {
+    commands.spawn((
+        ScreenFadeRoot,
+        Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, alpha)),
+        GlobalZIndex(210),
+        bevy::ui::FocusPolicy::Block,
+    ));
 }
 
 /// A [`CoverRequest`]: the screen with no trip; an [`Uncover`]: down again.
@@ -453,6 +608,8 @@ fn hold(
     mut down: MessageReader<Uncover>,
     mut loading: ResMut<Loading>,
     mut clock: ResMut<Time<Virtual>>,
+    real: Res<Time<Real>>,
+    fade: Option<Res<ScreenFade>>,
     (state, mut next): (Res<State<PlayState>>, ResMut<NextState<PlayState>>),
     mut paused: Option<ResMut<crate::pause::Paused>>,
     mut art: Art,
@@ -464,6 +621,11 @@ fn hold(
         loading.cover = false;
         for e in &roots {
             commands.entity(e).despawn();
+        }
+        let seconds = fade.as_deref().map_or(0.0, |f| f.seconds(TravelKind::Door));
+        if seconds > 0.0 {
+            spawn_black(&mut commands, 1.0);
+            loading.fade_in = Some(FadeIn { since: real.elapsed_secs_f64(), duration: seconds });
         }
         clock.unpause();
         let (back, held) = loading.cover_from.take().unwrap_or((PlayState::Playing, false));
@@ -653,6 +815,7 @@ fn finish(
     mut next: ResMut<NextState<PlayState>>,
     roots: Query<Entity, With<LoadingRoot>>,
     (keys, mouse): (Option<Res<ButtonInput<KeyCode>>>, Option<Res<ButtonInput<MouseButton>>>),
+    fade: Option<Res<ScreenFade>>,
 ) {
     // The player's tweak: the screen waits for a press once all is in [design: docs/design/tweaks.md].
     if loading.waiting_click {
@@ -664,6 +827,11 @@ fn finish(
         info!("loading screen: taken down on a press (tweak)");
         for e in &roots {
             commands.entity(e).despawn();
+        }
+        let seconds = fade.as_deref().map_or(0.0, |f| f.seconds(loading.travel_kind));
+        if seconds > 0.0 {
+            spawn_black(&mut commands, 1.0);
+            loading.fade_in = Some(FadeIn { since: real.elapsed_secs_f64(), duration: seconds });
         }
         clock.unpause();
         next.set(PlayState::Playing);
@@ -735,6 +903,13 @@ fn finish(
     }
     for e in &roots {
         commands.entity(e).despawn();
+    }
+    let seconds = if starting { 0.0 } else { fade.as_deref().map_or(0.0, |f| f.seconds(loading.travel_kind)) };
+    if seconds > 0.0 {
+        // The screen goes under the black; `fade_step` lowers it over the new place.
+        spawn_black(&mut commands, 1.0);
+        loading.fade_in = Some(FadeIn { since: now, duration: seconds });
+        info!("loading screen: the picture fades in over {seconds:.2} s (Better Transitions)");
     }
     clock.unpause();
     next.set(PlayState::Playing);

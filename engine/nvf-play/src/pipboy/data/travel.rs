@@ -435,6 +435,7 @@ pub fn depart(
     // The player's own trip (`Loading::arriving`): the destination's actors are put at
     // their package's place behind the screen.
     if let Some(mut s) = screen {
+        s.plan_travel(crate::loading::TravelKind::FastTravel);
         s.arriving = true;
     }
     travel.write(TravelRequest(t.travel));

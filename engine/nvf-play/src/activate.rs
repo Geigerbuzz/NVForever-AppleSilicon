@@ -877,6 +877,7 @@ pub(crate) fn activate(
                 info!("travel to {to} at {feet:?} heading {heading_deg:.1}");
                 // The player's own trip through a load door (`Loading::arriving`).
                 if let Some(s) = screen.as_deref_mut() {
+                    s.plan_travel(crate::loading::TravelKind::Door);
                     s.arriving = true;
                 }
                 travel.write(TravelRequest(Travel { world, interior, feet, heading_deg, pitch_deg: None }));

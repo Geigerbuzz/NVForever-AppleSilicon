@@ -861,6 +861,7 @@ fn lod_settings(args: &Args) -> lod::LodSettings {
         near: args.lod_near_distance.max(0.0),
         split: args.lod_split.max(0.0),
         trees: args.tree_distance.max(0.0),
+        shine: None,
     }
 }
 
@@ -1900,7 +1901,7 @@ fn main() -> AppExit {
         }
     }
     if play.is_some() {
-        app.add_systems(Update, (script_weather, worldspace::script_sky, sky_follows_game).chain().before(sky::update_sky));
+        app.add_systems(Update, (script_weather, framework_settings, worldspace::script_sky, sky_follows_game).chain().before(sky::update_sky));
         app.add_systems(Update, settings::script_fov.before(nvf_play::PlaySet::Scripts));
         // The weather's sounds, precipitation and lightning (weather_fx.rs).
         app.add_plugins(weather_fx::WeatherFxPlugin);
@@ -2350,6 +2351,51 @@ fn keys(
             }
             Err(e) => warn!("screenshot not taken: {e}"),
         }
+    }
+}
+
+/// The three framework plugins' INI values to the engine: Climate Control's weather fade
+/// multiplier (`SkyState::transition_scale`), LOD Fixes' specular exponent and any LOD
+/// distances its INI states (`LodState::settings`), and Better Transitions' two fade
+/// lengths (`ScreenFade`). Read through `fnv_game::ext_frameworks` every frame, so a
+/// script's `SetNumericGameSetting` is in effect from the next one.
+fn framework_settings(
+    script: Option<Res<nvf_play::script::ScriptState>>,
+    mut sky: ResMut<sky::SkyState>,
+    mut lod: Option<ResMut<lod::LodState>>,
+    mut fade: Option<ResMut<nvf_play::loading::ScreenFade>>,
+) {
+    let Some(g) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
+    let scale = g.framework_weather_multiplier();
+    if sky.transition_scale != scale {
+        sky.transition_scale = scale;
+        info!("weather: fades take {scale:.2} times the weather's Trans Delta (Climate Control)");
+    }
+    if let Some(l) = lod.as_deref_mut() {
+        let t = &g.frameworks.lod;
+        if let Some(v) = t.block_load_distance {
+            l.settings.far = v;
+        }
+        if let Some(v) = t.block_load_distance_low {
+            l.settings.near = v;
+        }
+        if let Some(v) = t.split_distance_mult {
+            l.settings.split = v;
+        }
+        if let Some(v) = t.tree_load_distance {
+            l.settings.trees = v;
+        }
+        let shine = g.framework_lod_shine();
+        if l.settings.shine != shine {
+            l.settings.shine = shine;
+            if let Some(s) = shine {
+                info!("LOD: Object LOD's specular exponent is {s} (LOD Fixes)");
+            }
+        }
+    }
+    if let Some(f) = fade.as_deref_mut() {
+        f.door_seconds = g.framework_door_fade();
+        f.fast_travel_seconds = g.framework_fast_travel_fade();
     }
 }
 

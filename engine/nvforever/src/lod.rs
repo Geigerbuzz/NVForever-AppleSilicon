@@ -115,11 +115,16 @@ pub struct LodSettings {
     /// `[TerrainManager] fTreeLoadDistance`: distant tree billboards within (treelod.rs);
     /// 0 draws none.
     pub trees: f32,
+    /// LOD Fixes' `uiSpecularShine`: the specular exponent Object LOD materials get, as
+    /// perceptual roughness (`fnv_game::ext_frameworks::perceptual_roughness`) [hypothesis:
+    /// the page's documented "specular exponent for Object LOD"; the engine's materials
+    /// use Bevy's GGX roughness].
+    pub shine: Option<f32>,
 }
 
 impl Default for LodSettings {
     fn default() -> LodSettings {
-        LodSettings { far: 125_000.0, near: 50_000.0, split: 1.5, trees: 40_000.0 }
+        LodSettings { far: 125_000.0, near: 50_000.0, split: 1.5, trees: 40_000.0, shine: None }
     }
 }
 
@@ -795,6 +800,16 @@ pub fn update_lod(
     }
 }
 
+/// Give an Object LOD block's material the specular exponent LOD Fixes' INI names
+/// (`uiSpecularShine`), as GGX roughness. The engine has no specular-fade gate, so the
+/// mod's "always specular" switch needs nothing here.
+fn tune_lod_material(models: &mut ModelCtx, material: &Handle<NifMaterial>, shine: Option<f32>) {
+    let Some(shine) = shine else { return };
+    if let Some(mut m) = models.materials.get_mut(material) {
+        m.base.perceptual_roughness = fnv_game::ext_frameworks::perceptual_roughness(shine);
+    }
+}
+
 fn spawn_entity(commands: &mut Commands, root: Entity, mesh: Handle<Mesh>, material: Handle<NifMaterial>, t: Transform, fade: Option<VisibilityRange>) -> Entity {
     let e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), t)).id();
     if let Some(r) = fade {
@@ -890,6 +905,7 @@ fn spawn_block(
     let Some(model) = model else { return out };
     if key.present == 0 {
         for s in &model.shapes {
+            tune_lod_material(models, &s.material, lod.settings.shine);
             let t = Transform::from_matrix(Mat4::from(model.root * s.transform));
             out.entities.push(spawn_entity(commands, root, s.mesh.clone(), s.material.clone(), t, Some(fade::complement(0))));
         }
@@ -902,6 +918,7 @@ fn spawn_block(
             continue;
         }
         for (mesh, material, t) in parts {
+            tune_lod_material(models, material, lod.settings.shine);
             let e = spawn_entity(commands, root, mesh.clone(), material.clone(), *t, Some(fade::complement(steps[i])));
             out.pieces.push((i, e));
         }

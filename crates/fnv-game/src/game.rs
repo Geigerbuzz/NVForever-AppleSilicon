@@ -1415,6 +1415,9 @@ pub struct Game<'a> {
     pub vheyes: crate::nvse_vheyes::VheyesState,
     /// The small plugins' and CacheUI's state (`crate::nvse_small`).
     pub small: crate::nvse_small::SmallState,
+    /// The three framework plugins' INI values (Better Transitions, LOD Fixes, Climate
+    /// Control; `crate::ext_frameworks`), read once at the start.
+    pub frameworks: crate::ext_frameworks::FrameworkConfig,
     /// The node trees scripts asked about, as the engine tells them (`crate::nif_blocks`).
     pub scene: crate::nif_blocks::SceneMirror,
     /// The xNVSE "other" functions' and the control locks' session state.
@@ -2452,7 +2455,7 @@ impl<'a> Game<'a> {
         world.set_inventory_sources(sources);
         // JIP LN's write for JIP Companions Command & Control's MCM page (`crate::jip_ccc`).
         crate::jip_ccc::write_globals(&data.load_order, &mut world);
-        Game {
+        let mut game = Game {
             data,
             ext: Default::default(),
             udf: Vec::new(),
@@ -2516,6 +2519,7 @@ impl<'a> Game<'a> {
             jippp: Default::default(),
             vheyes: Default::default(),
             small: Default::default(),
+            frameworks: Default::default(),
             scene: Default::default(),
             input: Default::default(),
             event_names: Vec::new(),
@@ -2680,7 +2684,17 @@ impl<'a> Game<'a> {
             package_scan_due: 0.0,
             choosing_package: Vec::new(),
             softlock_seen: Default::default(),
+        };
+        // Better Transitions', LOD Fixes' and Climate Control's INI files, read from the
+        // mods layer or Data through the host's roots; the plugin settings they name are
+        // registered so scripts see them (`ext_frameworks`).
+        let frameworks = crate::ext_frameworks::FrameworkConfig::read_with(|rel| game.mod_files.read_text(rel));
+        game.frameworks = frameworks;
+        game.frameworks.register(&mut game.world);
+        if let Some(line) = game.frameworks.log_line() {
+            tracing::info!("{line}");
         }
+        game
     }
 
     pub fn emit(&mut self, kind: EventKind) {

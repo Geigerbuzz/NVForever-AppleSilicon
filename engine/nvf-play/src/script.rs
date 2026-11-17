@@ -2437,6 +2437,7 @@ pub(crate) fn run_scripts(
                         screen.generic_next = true;
                         loading_menu = false;
                     }
+                    screen.plan_travel(crate::loading::TravelKind::Script);
                     screen.arriving = door;
                     travel.write(TravelRequest(t));
                 }

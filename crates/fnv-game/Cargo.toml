@@ -120,3 +120,8 @@ path = "tests/get_files_data_roots.rs"
 [[test]]
 name = "mod_files_mod_roots"
 path = "tests/mod_files_mod_roots.rs"
+
+# The three frameworks' INI settings and Climate Control's GetOutgoingWeather.
+[[test]]
+name = "frameworks"
+path = "tests/frameworks.rs"

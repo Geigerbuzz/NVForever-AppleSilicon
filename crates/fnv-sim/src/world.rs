@@ -1611,18 +1611,31 @@ impl<'a> World<'a> {
         self.setting_changes.get(&k).or_else(|| self.forms.settings.get(&k))
     }
 
-    /// Change a game setting for this run. It must exist, and the value must be of its
-    /// kind (its Editor ID's first letter: `f`, `i`, `s`).
+    /// Change a game setting for this run. It must exist (in the records, or registered
+    /// at run time by a plugin's GameSettings), and the value must be of its kind (its
+    /// Editor ID's first letter: `f`, `i`, `s`).
     pub fn change_setting(&mut self, edid: &str, value: crate::settings::Setting) -> Result<(), SimError> {
         use crate::settings::Setting;
         let k = edid.to_ascii_lowercase();
-        let old = self.forms.settings.get(&k).ok_or_else(|| SimError::MissingSetting(edid.into()))?;
+        let old = self.forms.settings.get(&k).or_else(|| self.setting_changes.get(&k)).ok_or_else(|| SimError::MissingSetting(edid.into()))?;
         let fits = matches!((old, &value), (Setting::Float(_), Setting::Float(_)) | (Setting::Int(_), Setting::Int(_)) | (Setting::Str(_), Setting::Str(_)));
         if !fits {
             return Err(SimError::SettingKind(edid.into()));
         }
         self.setting_changes.insert(k, value);
         Ok(())
+    }
+
+    /// Register a setting a plugin adds to the game's GameSetting collection (Better
+    /// Transitions' fades, LOD Fixes' specular exponent): `setting_f32` and
+    /// `change_setting` see it as they see a record's, and a script's
+    /// `SetNumericGameSetting` may change it [hypothesis: an NVSE plugin's registered
+    /// setting behaves as the game's own; the plugins' pages document the names and
+    /// defaults, not the collection].
+    pub fn register_setting(&mut self, edid: &str, value: crate::settings::Setting) {
+        if !edid.trim().is_empty() {
+            self.setting_changes.insert(edid.to_ascii_lowercase(), value);
+        }
     }
 
     /// Carried weight against capacity. Capacity = fAVDCarryWeightsBase +
