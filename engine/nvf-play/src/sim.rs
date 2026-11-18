@@ -14,7 +14,53 @@ pub struct SimState {
     pub world: World<'static>,
 }
 
+/// The simulation's immutable tables, apart from its mutable world. Systems that only
+/// look up form data or placed references take this instead of [`SimState`]: they then
+/// do not conflict with `run_scripts`'s `ResMut<SimState>`, and can run beside the script
+/// frame (investigations 17 §4, the cheap half of the `SimView` split).
+#[derive(Resource, Clone, Copy)]
+pub struct SimTables {
+    pub forms: &'static FormStore,
+    pub refs: &'static RefTable,
+}
+
+impl SimTables {
+    /// Display name of a base form (FULL), else its Editor ID.
+    pub fn name(&self, base: FormId) -> Option<&str> {
+        let b = self.forms.get(base)?;
+        b.name.as_deref().or(b.edid.as_deref())
+    }
+
+    /// The name a placed reference is shown by, without the simulation's mutable world:
+    /// the base's own name and a script rename (`Game::script_name`) only. A reference a
+    /// script created (`PlaceAtMe`) has no placement here, so it is not named.
+    pub fn ref_name<'s>(&'s self, game: Option<&'s fnv_game::Game<'_>>, form_id: u32) -> Option<&'s str> {
+        let base = self.refs.get(FormId(form_id))?.base;
+        let shown = game.map_or(base, |g| g.display_base(base, FormId(form_id)));
+        let renamed = game.and_then(|g| g.script_name(base).or_else(|| g.script_name(shown)));
+        renamed.or_else(|| self.name(shown)).or_else(|| self.name(base))
+    }
+
+    /// Whether a reference could pass [`SimState::is_actor`] now or later, whatever the
+    /// simulation does: a placed ACHR or ACRE (a placed reference's record type never
+    /// changes) or any id without a placement that is dynamic (a created reference's base
+    /// is read from the world, and the id may be given to another base). Everything
+    /// `is_actor` accepts passes this; the reverse is not so, it is no substitute for it.
+    pub fn may_be_actor(&self, form_id: u32) -> bool {
+        let id = FormId(form_id);
+        match self.refs.get(id) {
+            Some(p) => actor_ref(Some(p.sig), None),
+            None => id.is_dynamic(),
+        }
+    }
+}
+
 impl SimState {
+    /// The immutable half of this state, as its own resource ([`SimTables`]).
+    pub fn tables(&self) -> SimTables {
+        SimTables { forms: self.forms, refs: self.refs }
+    }
+
     /// Build the simulation's tables from the plugins (they live for the whole run).
     pub fn new(lo: &LoadOrder, schema: &Schema, index: &WorldIndex) -> SimState {
         let forms: &'static FormStore = Box::leak(Box::new(FormStore::build(lo, schema)));

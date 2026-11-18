@@ -120,7 +120,8 @@ impl Plugin for ArchivePlugin {
         app.add_plugins(crate::nif_material::NifMaterialPlugin)
             .insert_resource(self.0.clone())
             .init_resource::<crate::texture::TextureCache>()
-            .init_resource::<crate::model::ModelCache>();
+            .init_resource::<crate::model::ModelCache>()
+            .init_resource::<crate::model::ModelRequests>();
     }
 }
 

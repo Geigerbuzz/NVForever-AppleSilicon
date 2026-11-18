@@ -263,7 +263,14 @@ impl RigMaterials {
             slot.faded = fade;
             slot.unlit_dark = unlit_dark;
             // [design, #2557] Publication dirties only this mesh's cloak derivation.
-            if publish {
+            // [NVForever no redundant material inserts] When the shape already wears this
+            // handle and no cloak copy is over it, the in-place asset write is all the
+            // change the renderer needs (`AssetChanged<MeshMaterial3d<M>>` in bevy_pbr's
+            // `mark_meshes_as_changed_if_their_materials_changed`); re-inserting the same
+            // handle would only dirty change detection again. Keep it while a cloak/fade
+            // copy is worn, where installing the plain source is what makes
+            // `stealth_field::sync` re-derive that copy.
+            if publish && (override_.is_some() || current.0.id() != slot.handle.id()) {
                 drawing.commands.entity(slot.entity).insert(MeshMaterial3d(slot.handle.clone()));
             }
         }

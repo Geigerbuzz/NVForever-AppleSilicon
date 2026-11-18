@@ -232,10 +232,10 @@ mod tests {
     #[test]
     fn the_farthest_keeps_the_nearest_and_the_cap() {
         let mut list: Vec<Entity> = [40, 10, 30, 20].map(e).to_vec();
-        keep_nearest(&mut list, 2, |e| e.to_bits() as f32);
+        keep_nearest(&mut list, 2, |e| e.index().index() as f32);
         assert_eq!(list, [e(10), e(20)]);
         // A cap at or above the count keeps everything, in the same nearest-first order.
-        keep_nearest(&mut list, 8, |e| e.to_bits() as f32);
+        keep_nearest(&mut list, 8, |e| e.index().index() as f32);
         assert_eq!(list, [e(10), e(20)]);
         // An entity that is gone sorts last.
         let mut list = vec![e(1), e(2)];

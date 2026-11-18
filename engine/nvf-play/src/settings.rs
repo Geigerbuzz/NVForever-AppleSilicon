@@ -878,13 +878,19 @@ pub fn choices_now(world: &World) -> StartChoices {
     StartChoices((0..settings.list().len()).filter_map(|i| settings.choices(i).map(|c| (i, (c.save)(world)))).collect())
 }
 
+/// Whether a settings change is waiting for its "keep this?" countdown: the exclusive
+/// [`revert_unkept`] node runs only then.
+fn keeping() -> impl FnMut(Option<Res<PendingKeep>>) -> bool {
+    |pending: Option<Res<PendingKeep>>| pending.is_some()
+}
+
 pub(crate) fn setup(app: &mut App) {
     app.init_resource::<Settings>();
     app.insert_resource(SettingsFile::for_run(crate::test_aid::Unattended::from_env().0));
     app.add_systems(PostStartup, (apply_stored, crate::bindings::apply_stored));
     app.add_systems(PostStartup, fix_ui_scale.after(apply_stored));
     app.add_systems(PostStartup, check_notes.after(apply_stored));
-    app.add_systems(Update, revert_unkept);
+    app.add_systems(Update, revert_unkept.run_if(keeping()));
 }
 
 /// The UI scale is fixed for the run once the INI is read (`crate::interface::fix_ui_scale`).

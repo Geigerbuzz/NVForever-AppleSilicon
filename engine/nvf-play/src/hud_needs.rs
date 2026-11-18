@@ -23,7 +23,7 @@ use crate::hud::{HudSet, HudView, FONT, HP_PANEL, MARGIN_X, MARGIN_Y};
 use crate::interface::{amber, bc_supported, face, plain_font, set_text, u, Face, Set};
 use crate::reticle::crime_colour;
 use crate::script::{with_world, ScriptState};
-use crate::sim::SimState;
+use crate::sim::{SimState, SimTables};
 use crate::tiles::vanilla::WordsRoot;
 use crate::PlaySet;
 use bevy::image::CompressedImageFormatSupport;
@@ -254,7 +254,7 @@ struct Letter(usize);
 #[derive(Component)]
 struct Word(usize);
 
-fn setting_str(sim: &SimState, name: &str) -> Option<String> {
+fn setting_str(sim: &SimTables, name: &str) -> Option<String> {
     match sim.forms.settings.get(&name.to_ascii_lowercase()) {
         Some(Setting::Str(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
         _ => None,
@@ -262,7 +262,7 @@ fn setting_str(sim: &SimState, name: &str) -> Option<String> {
 }
 
 /// The same setting overrides and fallbacks for the drawing and tree [design].
-pub(crate) fn texts(sim: &SimState) -> [String; N] {
+pub(crate) fn texts(sim: &SimTables) -> [String; N] {
     WORDS.map(|(setting, word)| setting_str(sim, setting).unwrap_or_else(|| word.to_string()))
 }
 
@@ -272,7 +272,7 @@ fn draw(
     time: Res<Time>,
     view: Res<HudView>,
     words: Res<NeedWords>,
-    sim: Res<SimState>,
+    sim: Res<SimTables>,
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,

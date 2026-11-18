@@ -41,7 +41,7 @@ use fnv_sim::world::RefState;
 use fnv_sim::FormId;
 use fnv_world::transform::{mul, ref_rotation, transpose};
 use fnv_world::{cell_of, WorldIndex};
-use nvf_assets::model::ModelCtx;
+use nvf_assets::model::ModelRead;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The render cell a created reference belongs to: its interior cell, or the exterior
@@ -249,7 +249,7 @@ fn sync_drawn(
     roots: Query<(), With<DroppedRoot>>,
     mut transforms: Query<&mut Transform, With<DroppedRoot>>,
     mut drawn: ResMut<Drawn>,
-    mut models: ModelCtx,
+    models: ModelRead,
     mut not_drawn: Local<BTreeSet<(FormId, u8)>>,
     phys: Option<Res<crate::phys::PhysState>>,
     mags: Option<Res<crate::dropmag::DropMag>>,
@@ -318,7 +318,9 @@ fn sync_drawn(
         let original = sim.world.temporary_scene_base(base).map_or(base,|descriptor|descriptor.original);
         let swaps = if mags.as_deref().is_some_and(|m| m.model(id).is_some()) { Vec::new() } else { model_swaps(&d, original, mods) };
         let Some(model) = models.model_swapped(&path, false, &swaps) else {
-            warn_once!("dropped reference 0x{id:08X}: model {path} could not be loaded");
+            if models.failed_swapped(&path, false, &swaps) {
+                warn_once!("dropped reference 0x{id:08X}: model {path} could not be loaded");
+            }
             continue;
         };
         let t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-origin) * w.affine()));

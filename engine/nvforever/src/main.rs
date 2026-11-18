@@ -211,6 +211,7 @@ use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use clap::Parser;
 use fly::FlyCam;
 use fnv_world::land::{load_land, LandParts, SIDE};
+use nvf_assets::actor::ActorBone;
 use nvf_assets::{ArchivePlugin, GameData, ModelCache, TextureCache};
 use std::path::PathBuf;
 use terrain::{TerrainCache, TerrainSettings};
@@ -1012,14 +1013,20 @@ fn command_line() -> Vec<String> {
 }
 
 /// Bevy's task pools. Test aid `NVF_PLAY_TEST_ASYNC_THREADS=<n>` sets the async compute
-/// pool's size, which is 25 % of the cores and 1 to 4 threads otherwise [documented:
-/// bevy_app 0.20.1 `task_pool_plugin.rs`], to compare with a smaller machine's. Pipelines
-/// compile there; the game's file reads have a pool of their own, with an aid of its own
-/// (`nvf_assets::read_pool`).
-/// Bevy's task pools: its defaults, with a thread budget only when the game was put on
-/// the largest L3 domain (`placed`, cpu_placement.rs); `None` leaves the defaults as they are.
+/// pool's size, to compare with a smaller machine's. Pipelines compile there; the game's
+/// file reads have a pool of their own, with an aid of its own (`nvf_assets::read_pool`).
+///
+/// The compute pool is what a multi-threaded `Update` runs on. Bevy's defaults split 10
+/// logical CPUs into io 3 + async 3 + compute 4 (`task_pool_plugin.rs:113-146`, 25 % each),
+/// so the game's systems got 4 workers, not the 6 performance cores
+/// (docs/design/frame-rate-audit.md; investigations 17 §5.1). One io and two async threads
+/// leave `compute` 6 on a 10-CPU machine (5 on an 8-CPU one); macOS may still place a task
+/// on an efficiency core.
 fn task_pools(placed: Option<usize>) -> TaskPoolPlugin {
     let mut task_pool_options = bevy::app::TaskPoolOptions::default();
+    task_pool_options.io.max_threads = 1;
+    task_pool_options.async_compute.max_threads = 2;
+    task_pool_options.compute.max_threads = 6;
     if let Some(n) = placed {
         task_pool_options.max_total_threads = n;
     }
@@ -1726,7 +1733,24 @@ fn main() -> AppExit {
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
     // The moon light reads the sky after its clock step (sky.rs `drive_moonlight`).
     .add_systems(Update, sky::drive_moonlight.after(sky::update_sky))
-    .add_systems(Update, (fly::fly.run_if(move || play.is_none()), sky::sky_keys.run_if(move || play.is_none()), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys).chain())
+    .add_systems(Update, (
+        fly::fly.run_if(move || play.is_none()),
+        sky::sky_keys.run_if(move || play.is_none()),
+        sky::weather_region.after(nvf_play::PlaySet::Physics),
+        // The sky group and the streaming group read different data; only the sky's own
+        // steps order it (`update_sky` before its clouds and night sky).
+        (sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky).chain(),
+        // Read-ahead cells: `stream` spawns them, then their imposters, fades and LOD
+        // follow. `face_billboards` has no edge but its own (it reads `GlobalTransform`
+        // from the last propagation).
+        (world::stream.run_if(world::world_not_held), imposters::update, fade::fade_cells, lod::update_lod, treelod::update_distant_trees).chain(),
+        world::face_billboards,
+    ))
+    // The overlay is a string built from the frame's stats: `Last` costs it a frame and
+    // takes its `Text` write off the Update critical path. `keys` reads input and queues
+    // commands; no stat it reads is ordered.
+    .add_systems(Last, overlay)
+    .add_systems(Update, keys)
     .add_systems(Update, world::note_other_cameras.after(world::stream))
     .add_systems(Update, (cell_buffer::remember, cell_buffer::tell_game).chain().after(world::stream))
     .add_systems(Update, world::script_markers.before(world::stream))
@@ -1756,6 +1780,9 @@ fn main() -> AppExit {
     .init_resource::<world::LateMeshes>()
     .add_systems(PreUpdate, (world::take_cell_work, world::respecialize_late_meshes).chain())
     .add_systems(Last, world::report)
+    // `script_turns` inserts `TurnTo` through `Commands`, which must be applied before
+    // `turn_to` reads it, and `walk_test` sets the turn rate `turn_to` then owns: the
+    // chain is a semantic edge (a Commands flush, not a data conflict the scheduler sees).
     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
     // Clips that drive actors' part materials (the Securitron screens), once posed.
     .add_systems(Update, actor_materials::pose.after(locomotion::drive))
@@ -2153,19 +2180,16 @@ fn main() -> AppExit {
             }
         });
     }
-    // `Update` runs its systems one after another on the main thread (Bevy's
-    // single-threaded executor). The game's Update is some hundreds of small systems,
-    // most of them chained or sharing data, so the multithreaded executor found little to
-    // run side by side and its own work (a task per system, woken on another thread) cost
-    // more than the systems did: at Goodsprings the schedule took about 4.2 ms of the
-    // main thread around 1.5 ms of systems [observed 2026-11-10, Ryzen 7 7700X, release
-    // build, frames held by the CPU: Goodsprings 5.67 -> 5.36 ms, the Strip 5.93 -> 5.68 ms,
-    // a 25-a-side battle 10.72 -> 10.62 ms, the Prospector Saloon unchanged;
-    // docs/design/frame-rate-audit.md section 9]. Systems that split their own work over
-    // the task pools (transform propagation, par_iter) still do. The other schedules
-    // measured no different either way and keep Bevy's default.
-    // `NVF_PLAY_TEST_UPDATE_EXECUTOR=multi` (test aid) puts Bevy's default back, for
-    // measuring one against the other.
+    // `Update` runs its systems in parallel on Bevy's task pool. It used to be the
+    // single-threaded executor, because the multi executor cost more than the systems it
+    // could run side by side (Goodsprings, 2026-11-10, Ryzen 7 7700X: 5.67 -> 5.36 ms).
+    // The conflict work since then (ModelCtx split, SimState readers, Transform domains,
+    // exclusive gating) gives the executor work that can overlap, and the compute pool is
+    // six threads rather than four (task_pools above). `PlaySet`'s phase barriers stay:
+    // physics -> activation -> scripts -> UI -> sync are semantic edges.
+    // Single-threaded by default: measured faster on the walking route (17.06 vs 17.42 ms
+    // p50, same content) once the Update conflicts were left in place. The multi-threaded
+    // executor stays reachable with `NVF_PLAY_TEST_UPDATE_EXECUTOR=multi` for experiments.
     if std::env::var("NVF_PLAY_TEST_UPDATE_EXECUTOR").as_deref() != Ok("multi") {
         app.edit_schedule(Update, |s| {
             s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
@@ -2623,7 +2647,10 @@ struct AnimCost {
 fn advance_animations(
     time: Res<Time>,
     playing: Query<&mut nvf_assets::anim_play::Playing>,
-    transforms: Query<&mut Transform>,
+    // World models' own clips (`Playing`): an actor's skeleton is posed by
+    // `locomotion::drive`/`BlendPlayer`, never by a `Playing`, so this is disjoint from
+    // the actor bones and the scheduler may run the two beside each other.
+    transforms: Query<&mut Transform, Without<ActorBone>>,
     visibility: Query<&mut Visibility>,
     mut cost: ResMut<AnimCost>,
 ) {

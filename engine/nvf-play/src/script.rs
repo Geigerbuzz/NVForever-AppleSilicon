@@ -1736,10 +1736,15 @@ fn exit_to_main_menu_event(mut script: ResMut<ScriptState>, mut sim: ResMut<SimS
 }
 
 /// A save handed over by `crate::save` waits in the script state until the runtime is
-/// made.
-fn take_pending_game(world: &mut bevy::prelude::World) {
-    if let Some(p) = world.remove_resource::<PendingGame>() {
-        world.resource_mut::<ScriptState>().pending_game = Some(p);
+/// made. A normal system: the move happens at the chain's existing `ApplyDeferred`, so
+/// the multi-threaded executor does not need a `&mut World` node inside the script frame.
+fn take_pending_game(pending: Option<Res<PendingGame>>, mut commands: Commands) {
+    if pending.is_some() {
+        commands.queue(|world: &mut bevy::prelude::World| {
+            if let Some(p) = world.remove_resource::<PendingGame>() {
+                world.resource_mut::<ScriptState>().pending_game = Some(p);
+            }
+        });
     }
 }
 

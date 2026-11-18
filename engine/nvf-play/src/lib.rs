@@ -386,9 +386,15 @@ pub struct PlayPlugin(pub PlayData);
 impl Plugin for PlayPlugin {
     fn build(&self, app: &mut App) {
         let d = self.0;
+        // The simulation's immutable tables beside its mutable world: systems that only
+        // look up forms and placed references take `SimTables` and stay independent of
+        // `run_scripts` (investigations 17 §4).
+        let sim = sim::SimState::new(d.lo, d.schema, d.index);
+        let tables = sim.tables();
         app.insert_resource(PlayWorld(d))
             .insert_resource(Location { world: d.world, interior: d.interior })
-            .insert_resource(sim::SimState::new(d.lo, d.schema, d.index))
+            .insert_resource(tables)
+            .insert_resource(sim)
             .init_state::<PlayState>()
             .add_message::<Travel>()
             .add_message::<OpenContainer>()

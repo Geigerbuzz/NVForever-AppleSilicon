@@ -35,7 +35,7 @@ use bevy::prelude::*;
 use fnv_sim::FormId;
 use fnv_world::placed::{base_object, placement, BaseObject, Placement};
 use fnv_world::transform::ref_rotation;
-use nvf_assets::model::{ModelCtx, PreparedModel};
+use nvf_assets::model::{ModelRead, PreparedModel};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Base types render streaming draws (world.rs `DRAWN`), without TREE (SpeedTree).
@@ -214,7 +214,7 @@ fn sync(
     cells: Cells,
     roots: Query<(), With<ScriptDrawnRoot>>,
     mut state: ResMut<ScriptDrawn>,
-    mut models: ModelCtx,
+    models: ModelRead,
     fades: Option<Res<crate::fade::Fades>>,
 ) {
     if script.rt.is_none() {
@@ -240,7 +240,9 @@ fn sync(
                 Some(_) => {}
                 None if want => {
                     let Some(model) = models.model(&d.path) else {
-                        warn_once!("reference 0x{id:08X}: model {} could not be loaded", d.path);
+                        if models.failed(&d.path) {
+                            warn_once!("reference 0x{id:08X}: model {} could not be loaded", d.path);
+                        }
                         continue;
                     };
                     let t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-origin) * pose(&sim, &d.placement)));

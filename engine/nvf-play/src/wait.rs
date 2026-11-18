@@ -61,7 +61,7 @@ use crate::furniture::PlayerSeat;
 use crate::menu::ActiveMenu;
 use crate::pause::{AidTime, Paused};
 use crate::script::ScriptState;
-use crate::sim::SimState;
+use crate::sim::{SimState, SimTables};
 use crate::{PlaySet, PlayState};
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
@@ -263,7 +263,7 @@ impl Plugin for WaitPlugin {
 }
 
 /// The menu's wording, from the game settings of the plugins in use.
-fn read_words(sim: Res<SimState>, mut commands: Commands) {
+fn read_words(sim: Res<SimTables>, mut commands: Commands) {
     let words = Words::from_settings(|name| match sim.forms.settings.get(&name.to_ascii_lowercase()) {
         Some(fnv_sim::settings::Setting::Str(s)) if !s.trim().is_empty() => Some(s.clone()),
         _ => None,

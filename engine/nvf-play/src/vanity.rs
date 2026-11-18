@@ -20,7 +20,7 @@
 //! Log: `vanity camera: on after N s idle` and `vanity camera: off (why)`.
 
 use crate::control::{PlayerControl, Pov};
-use crate::sim::SimState;
+use crate::sim::SimTables;
 use crate::{PlayState, PlaySet};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
@@ -84,7 +84,7 @@ fn idle(
     pads: Query<&Gamepad>,
     view: Option<Res<crate::hud::HudView>>,
     free: Option<Res<crate::free_cam::FreeCam>>,
-    sim: Option<Res<SimState>>,
+    sim: Option<Res<SimTables>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     mut control: ResMut<PlayerControl>,
     mut vanity: ResMut<Vanity>,

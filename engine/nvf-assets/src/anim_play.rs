@@ -6,6 +6,7 @@
 //! The viewer plays one sequence at a time ([`AnimState`]); world objects carry their
 //! own [`Playing`] component, advanced by [`advance_instances`].
 
+use bevy::ecs::query::QueryFilter;
 use bevy::prelude::*;
 use fnv_nif::anim::{BoolTrack, Sequence, TrackData, TransformTrack, ValueTrack};
 use std::collections::HashMap;
@@ -545,7 +546,7 @@ impl Playing {
     }
 
     /// Advance by `dt` seconds (unless `paused`) and pose the targets.
-    pub fn step(&mut self, dt: f32, paused: bool, transforms: &mut Query<&mut Transform>) {
+    pub fn step<F: QueryFilter>(&mut self, dt: f32, paused: bool, transforms: &mut Query<&mut Transform, F>) {
         if !paused {
             self.time += dt * self.frequency;
         }
@@ -1194,7 +1195,7 @@ impl BlendPlayer {
 
     /// Pose the nodes: [`Self::sample`] written to their transforms. `scratch` is reused
     /// between calls.
-    pub fn pose(&mut self, scratch: &mut Vec<(usize, Transform)>, transforms: &mut Query<&mut Transform>) -> usize {
+    pub fn pose<F: QueryFilter>(&mut self, scratch: &mut Vec<(usize, Transform)>, transforms: &mut Query<&mut Transform, F>) -> usize {
         let n = self.sample(scratch);
         for (i, tr) in scratch.iter() {
             if let Some(Ok(mut t)) = self.nodes.get(*i).map(|e| transforms.get_mut(*e)) {
@@ -1215,7 +1216,7 @@ impl BlendPlayer {
     /// written since the calling system last ran is sampled for too: every frame ends with
     /// the bones [`Self::pose`] would have left. The nodes checked are those it would
     /// write; the caller's own writes do not count as changes on its next run.
-    pub fn pose_held(&mut self, scratch: &mut Vec<(usize, Transform)>, transforms: &mut Query<&mut Transform>) -> Option<usize> {
+    pub fn pose_held<F: QueryFilter>(&mut self, scratch: &mut Vec<(usize, Transform)>, transforms: &mut Query<&mut Transform, F>) -> Option<usize> {
         if pose_stands(self.posed_from.as_ref(), self.layers.iter().chain(std::iter::once(&self.pose_only)), &self.pose_only_mask, self.rest_changes) && self.posed_from.as_ref().is_some_and(|f| f.over_movement == self.over_movement) && !self.nodes_written(transforms) {
             return None;
         }
@@ -1246,7 +1247,7 @@ impl BlendPlayer {
 
     /// Whether a node posed last time was written since the calling system last ran
     /// ([`Self::pose_held`]'s check, for [`Self::sample_held_into`]).
-    pub fn written_since(&self, transforms: &mut Query<&mut Transform>) -> bool {
+    pub fn written_since<F: QueryFilter>(&self, transforms: &mut Query<&mut Transform, F>) -> bool {
         self.nodes_written(transforms)
     }
 
@@ -1256,7 +1257,7 @@ impl BlendPlayer {
     }
 
     /// Whether a node posed last time was written since the calling system last ran.
-    fn nodes_written(&self, transforms: &mut Query<&mut Transform>) -> bool {
+    fn nodes_written<F: QueryFilter>(&self, transforms: &mut Query<&mut Transform, F>) -> bool {
         self.posed.iter().any(|&i| self.nodes.get(i).is_some_and(|&e| transforms.get_mut(e).is_ok_and(|t| t.is_changed())))
     }
 }
@@ -1344,7 +1345,7 @@ pub fn advance(time: Res<Time>, mut state: ResMut<AnimState>, mut transforms: Qu
 /// Advance every [`Playing`] component (world objects with their own animation), posing
 /// their nodes and showing and hiding them ([`Playing::show`]). Returns how many nodes
 /// switched between shown and hidden.
-pub fn advance_instances(time: Res<Time>, mut playing: Query<&mut Playing>, mut transforms: Query<&mut Transform>, mut visibility: Query<&mut Visibility>) -> usize {
+pub fn advance_instances<F: QueryFilter>(time: Res<Time>, mut playing: Query<&mut Playing>, mut transforms: Query<&mut Transform, F>, mut visibility: Query<&mut Visibility>) -> usize {
     let dt = time.delta_secs();
     let mut switched = 0;
     for mut p in &mut playing {

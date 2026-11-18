@@ -346,6 +346,19 @@ impl SaveWrites {
     }
 }
 
+/// The save frame's five steps, in order, as one exclusive system: each of them used to
+/// be its own `&mut World` node, and every exclusive node makes the multi-threaded
+/// executor wait for the running systems before it can decide to run (or skip) it.
+/// `death_recovery::update` first (it reads this frame's script effects), then the
+/// requests, the picture, the writer hand-off and the engine part of a load.
+fn save_frame(world: &mut World) {
+    death_recovery::update(world);
+    write_saves(world);
+    take_shot(world);
+    finish_writes(world);
+    apply_engine(world);
+}
+
 pub struct SavePlugin;
 
 impl Plugin for SavePlugin {
@@ -365,7 +378,7 @@ impl Plugin for SavePlugin {
             .add_message::<LoadRequest>()
             .add_message::<LoadRefused>()
             .add_systems(Update, (requests, autosaves).in_set(PlaySet::Ui))
-            .add_systems(Update, (death_recovery::update, write_saves, take_shot, finish_writes, apply_engine).chain().after(PlaySet::Sync))
+            .add_systems(Update, save_frame.after(PlaySet::Sync))
             .add_systems(Last, flush_on_exit);
         if let Some(p) = app.world_mut().remove_resource::<PendingLoad>() {
             let PendingLoad { path, body, order } = p;

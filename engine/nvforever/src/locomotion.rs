@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use bevy::tasks::{ComputeTaskPool, ParallelSliceMut};
 use fnv_actor::locomotion::{choose, direction, hurt_move_in, wrap01, Blend, Body, Choice, ClipInfo, LocomotionSet, Move, Slot, HURT_FOLDER, RATE_MAX, RATE_MIN};
 use fnv_nav::follow::{heading_delta, SPOT_TURN_RATE, SPOT_TURN_START};
-use nvf_assets::actor::{bind_clip, clip_binding, ClipSource, PreparedSkeleton};
+use nvf_assets::actor::{bind_clip, clip_binding, ActorBone, ClipSource, PreparedSkeleton};
 use nvf_assets::anim_play::{BlendPlayer, BoundClip, Layer, PoseMask, MAX_LAYERS};
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -937,7 +937,7 @@ const DRIVE_CHUNK: usize = 8;
 pub fn drive(
     time: Res<Time>,
     mut actors: Query<ActorAnimParts>,
-    mut transforms: Query<&mut Transform>,
+    mut transforms: Query<&mut Transform, With<ActorBone>>,
     mut cost: ResMut<ActorAnimCost>,
 ) {
     let t0 = std::time::Instant::now();
@@ -1524,7 +1524,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
         world.init_resource::<ActorAnimCost>();
-        let bone = world.spawn(Transform::IDENTITY).id();
+        let bone = world.spawn((Transform::IDENTITY, ActorBone)).id();
         let player = BlendPlayer::new(vec![bone], Arc::new(vec![Transform::IDENTITY]));
         let actor = world.spawn((Locomotion::new(set(), 0.0), player, Dying { clip: Some(clip.clone()), t: 0.0 })).id();
         let id = world.register_system(drive);
@@ -2009,5 +2009,49 @@ mod tests {
         let (mut lo2, mut wt2) = (Locomotion::new(set(), 0.0), WalkTest { base: Transform::IDENTITY, speed: 85.26, t: 0.0 });
         simulate(&mut wt2, &mut lo2, 1.0);
         assert_eq!(lo.blend, lo2.blend);
+    }
+
+    #[derive(Component)]
+    struct TestActor;
+
+    #[derive(Component)]
+    struct TestBone(u8, u32);
+
+    /// Spawn `n` actors with bones in `order`, run `drive` for a second, and digest
+    /// every bone's transform by (actor, node index) rather than entity id: two spawn
+    /// orders must give the same poses (the #1799 contract, now that `drive` writes
+    /// through a `With<ActorBone>` query on the multi-threaded executor).
+    fn drive_digest(order: [u8; 3]) -> Vec<(u8, u32, [u32; 8])> {
+        let mut app = App::new();
+        app.init_resource::<Time>().init_resource::<ActorAnimCost>().add_systems(Update, drive);
+        for a in order {
+            let actor = app.world_mut().spawn(TestActor).id();
+            let mut bones = Vec::new();
+            for i in 0..4u32 {
+                bones.push(app.world_mut().spawn((Transform::IDENTITY, ActorBone, TestBone(a, i), ChildOf(actor))).id());
+            }
+            let player = BlendPlayer::new(bones, Arc::new(vec![Transform::IDENTITY; 4]));
+            app.world_mut().entity_mut(actor).insert((Locomotion::new(set(), 0.0), player));
+        }
+        for _ in 0..60 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+            app.update();
+        }
+        let mut out: Vec<_> = app
+            .world_mut()
+            .query::<(&TestBone, &Transform)>()
+            .iter(app.world())
+            .map(|(b, t)| {
+                let (tr, r, s) = (t.translation, t.rotation, t.scale);
+                (b.0, b.1, [tr.x.to_bits(), tr.y.to_bits(), tr.z.to_bits(), r.x.to_bits(), r.y.to_bits(), r.z.to_bits(), s.x.to_bits(), s.y.to_bits()])
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn actors_spawned_in_two_orders_pose_the_same() {
+        assert_eq!(drive_digest([0, 1, 2]), drive_digest([2, 0, 1]));
     }
 }

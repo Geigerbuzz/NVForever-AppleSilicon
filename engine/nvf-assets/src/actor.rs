@@ -1175,6 +1175,13 @@ pub fn skin_in_place(commands: &mut Commands, e: Entity, joints: usize) {
     });
 }
 
+/// An actor's skeleton node or part node: what animation poses. Gives the scheduler a
+/// Transform domain: actor pose writers say `With<ActorBone>` and world/static writers
+/// `Without<ActorBone>`, so Bevy can prove them disjoint (investigations 17 §2). The
+/// skeleton's root is marked too (navigation moves it, `locomotion` poses below it).
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct ActorBone;
+
 /// What [`spawn_actor`] spawned.
 #[derive(Debug)]
 pub struct SpawnedActor {
@@ -1203,7 +1210,7 @@ pub fn spawn_actor(commands: &mut Commands, parent: Entity, transform: Transform
         .locals
         .iter()
         .enumerate()
-        .map(|(i, l)| commands.spawn((if i == 0 { transform } else { *l }, Visibility::Inherited)).id())
+        .map(|(i, l)| commands.spawn((if i == 0 { transform } else { *l }, Visibility::Inherited, ActorBone)).id())
         .collect();
     commands.entity(parent).add_child(nodes[0]);
     for (i, p) in skel.parents.iter().enumerate().skip(1) {
@@ -1360,7 +1367,7 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
                                     path.push(name.clone());
                                     at = *chains.entry((pi, path.clone())).or_insert_with(|| {
                                         let local = Transform::from_matrix(Mat4::from(t));
-                                        let e = commands.spawn((local, Visibility::Inherited, ChildOf(at))).id();
+                                        let e = commands.spawn((local, Visibility::Inherited, ChildOf(at), ActorBone)).id();
                                         if let Some(n) = name {
                                             out.part_nodes.push((n, e, local));
                                         }

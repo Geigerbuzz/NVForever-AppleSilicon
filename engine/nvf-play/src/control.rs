@@ -54,7 +54,7 @@ use crate::activate::HudMessage;
 use crate::bindings::{Bindings, Control, ControlInput};
 use crate::phys::PhysState;
 use crate::player::{MoveIntent, Player};
-use crate::sim::SimState;
+use crate::sim::SimTables;
 use crate::{space, PlayState, PlayerCamera};
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
@@ -575,7 +575,7 @@ impl BodyView {
     }
 }
 
-pub fn init_settings(mut commands: Commands, sim: Res<SimState>) {
+pub fn init_settings(mut commands: Commands, sim: Res<SimTables>) {
     let f = |n: &str| sim.forms.setting_f32(n);
     let s = ControlSettings::from_settings(f("fMoveSneakMult"), f("fOverShoulderPosX"), f("fOverShoulderPosZ"));
     info!("player controls: the game's bindings; sneak speed × {:.2}, third-person shoulder offset {:?}", s.sneak_mult, s.shoulder);

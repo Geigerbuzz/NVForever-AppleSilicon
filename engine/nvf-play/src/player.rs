@@ -22,7 +22,7 @@ use crate::bindings::{Bindings, Control, ControlInput};
 use crate::control::PlayerControl;
 use crate::phys::cells::Space;
 use crate::phys::PhysState;
-use crate::sim::SimState;
+use crate::sim::{SimState, SimTables};
 use crate::{space, PlaySet, PlayState, PlayWorld, Travel};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
@@ -395,7 +395,7 @@ impl Plugin for PlayerPlugin {
     }
 }
 
-fn init_player(mut commands: Commands, d: Res<PlayWorld>, sim: Res<SimState>, mut near: ResMut<NearAid>) {
+fn init_player(mut commands: Commands, d: Res<PlayWorld>, sim: Res<SimTables>, mut near: ResMut<NearAid>) {
     let [x, y, z] = d.eye;
     let mut feet = [x, y, z - EYE_HEIGHT];
     if let Some(id) = near.target {

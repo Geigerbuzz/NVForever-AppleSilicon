@@ -131,12 +131,18 @@ pub(crate) fn switch(world: &mut World) {
     }
 }
 
+/// Whether Alt+Enter asked for the switch this frame: the exclusive [`switch`] node then
+/// costs the frame nothing; it is a fast resource read when it is skipped.
+fn asked_switch(asked: Res<Asked>) -> bool {
+    asked.0
+}
+
 pub(crate) fn setup(app: &mut App) {
     app.init_resource::<Alts>().init_resource::<Asked>().add_systems(
         PreUpdate,
         read.after(bevy::input::InputSystems).after(crate::test_aid::real_presses).before(crate::pad::menu_keys).before(crate::loading::hold_input).before(bevy::ui::UiSystems::Focus),
     );
-    app.add_systems(Update, switch);
+    app.add_systems(Update, switch.run_if(asked_switch));
 }
 
 #[cfg(test)]

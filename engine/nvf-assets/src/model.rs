@@ -1214,7 +1214,190 @@ pub struct ModelCtx<'w> {
     pub bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
 }
 
+/// A model a read-only consumer asked for ([`ModelRead`]): what [`ModelCtx::apply_requests`]
+/// prepares on the loading system's thread at the next `PreUpdate`, so the consumer never
+/// needs the six `ResMut`s.
+#[derive(Debug, Clone)]
+pub struct ModelRequest {
+    path: String,
+    keep_cpu: bool,
+    first_person: bool,
+    swaps: Vec<AltTexture>,
+    attachment: bool,
+    /// Prepare on a worker thread (`models_ready`, `request_model_with_cpu`) instead of
+    /// synchronously in `apply_requests`.
+    worker: bool,
+}
+
+/// The models read-only consumers asked for since the last `apply_requests`: interior
+/// mutability, so asking needs only `Res<ModelRequests>` and does not make two consumers
+/// conflict in the schedule.
+#[derive(Resource, Default)]
+pub struct ModelRequests(std::sync::Mutex<Vec<ModelRequest>>);
+
+impl ModelRequests {
+    fn ask(&self, r: ModelRequest) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(r);
+    }
+    fn take(&self) -> Vec<ModelRequest> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// The read-only half of [`ModelCtx`]: look up models and the stores without a `ResMut`.
+/// A miss is queued in [`ModelRequests`] and `None` is returned this frame; the loader
+/// takes it in at the next `PreUpdate` (`ModelCtx::apply_requests`). Callers that must
+/// draw a model that may be new should retry next frame (as streaming already does).
+/// Infrastructurally the same split as investigations 17 §3, without the full `ModelCtx`
+/// conversion: [`ModelCtx`] remains for the systems that prepare synchronously.
+#[derive(SystemParam)]
+pub struct ModelRead<'w> {
+    pub cache: Res<'w, ModelCache>,
+    pub meshes: Res<'w, Assets<Mesh>>,
+    pub materials: Res<'w, Assets<NifMaterial>>,
+    pub images: Res<'w, Assets<Image>>,
+    pub textures: Res<'w, TextureCache>,
+    pub data: Res<'w, GameData>,
+    pub formats: Option<Res<'w, CompressedImageFormatSupport>>,
+    pub bindposes: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
+    requests: Res<'w, ModelRequests>,
+}
+
+impl ModelRead<'_> {
+    /// The prepared model at `path` if it is already held; otherwise ask for it and
+    /// return `None` (it is held from the next `PreUpdate`).
+    pub fn model(&self, path: &str) -> Option<Arc<PreparedModel>> {
+        self.lookup_or_ask(path, false, false, &[], false)
+    }
+
+    /// [`Self::model`] with the first-person texture copy.
+    pub fn model_first_person(&self, path: &str) -> Option<Arc<PreparedModel>> {
+        self.lookup_or_ask(path, false, true, &[], false)
+    }
+
+    /// [`Self::model`] with alternate textures (`ModelCtx::model_swapped`).
+    pub fn model_swapped(&self, path: &str, first_person: bool, swaps: &[AltTexture]) -> Option<Arc<PreparedModel>> {
+        self.lookup_or_ask(path, false, first_person, swaps, false)
+    }
+
+    /// [`Self::model`] keeping the CPU meshes (`ModelCtx::model_with_cpu`).
+    pub fn model_with_cpu(&self, path: &str) -> Option<Arc<PreparedModel>> {
+        self.lookup_or_ask(path, true, false, &[], false)
+    }
+
+    /// [`Self::model`] with the attachment node identities (`ModelCtx::model_for_attachment`).
+    pub fn model_for_attachment(&self, path: &str) -> Option<Arc<PreparedModel>> {
+        let path = fnv_vfs::normalize(path);
+        let key = format!("{}|attachment", model_key(&path, false, false, &[]));
+        if let Some(m) = self.cache.map.get(&key) {
+            return m.clone();
+        }
+        self.requests.ask(ModelRequest { path, keep_cpu: false, first_person: false, swaps: Vec::new(), attachment: true, worker: false });
+        None
+    }
+
+    /// [`ModelCtx::model_with_cpu_ready`] without the take-in: `Some` once held (a
+    /// remembered failure is `Some(None)`), else `None` and a request for the next frame.
+    pub fn model_with_cpu_ready(&self, path: &str) -> Option<Option<Arc<PreparedModel>>> {
+        let path = fnv_vfs::normalize(path);
+        let key = model_key(&path, true, false, &[]);
+        if let Some(m) = self.cache.map.get(&key) {
+            return Some(m.clone());
+        }
+        self.requests.ask(ModelRequest { path, keep_cpu: true, first_person: false, swaps: Vec::new(), attachment: false, worker: true });
+        None
+    }
+
+    /// Ask for [`ModelCtx::model_with_cpu`]'s model unless it is held (no take-in).
+    pub fn request_model_with_cpu(&self, path: &str) {
+        let path = fnv_vfs::normalize(path);
+        let key = model_key(&path, true, false, &[]);
+        if !(self.cache.map.contains_key(&key) || self.cache.fetching.contains_key(&key) || self.cache.fetched.contains_key(&key)) {
+            self.requests.ask(ModelRequest { path, keep_cpu: true, first_person: false, swaps: Vec::new(), attachment: false, worker: true });
+        }
+    }
+
+    /// [`ModelCtx::models_ready`]'s read side: whether every model is already held. A
+    /// missing one is asked for and `false` is returned; the caller runs again next frame.
+    pub fn models_ready<'p>(&self, wanted: impl IntoIterator<Item = (&'p str, &'p [AltTexture])>) -> bool {
+        let mut ready = true;
+        for (path, swaps) in wanted {
+            let path = fnv_vfs::normalize(path);
+            let key = model_key(&path, false, false, swaps);
+            if self.cache.map.contains_key(&key) || self.cache.fetching.contains_key(&key) || self.cache.fetched.contains_key(&key) {
+                continue;
+            }
+            ready = false;
+            self.requests.ask(ModelRequest { path, keep_cpu: false, first_person: false, swaps: swaps.to_vec(), attachment: false, worker: true });
+        }
+        ready
+    }
+
+    /// The prepared models held now (remembered failures not counted).
+    pub fn held(&self) -> usize {
+        self.cache.held()
+    }
+
+    /// Models being prepared on worker threads or waiting to be taken in.
+    pub fn in_flight(&self) -> usize {
+        self.cache.in_flight()
+    }
+
+    pub fn len(&self) -> usize {
+        self.cache.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cache.is_empty()
+    }
+
+    /// Whether `path`'s plain model is remembered as failed (as opposed to still being
+    /// asked for): for a consumer that warns once instead of every frame it waits.
+    pub fn failed(&self, path: &str) -> bool {
+        let path = fnv_vfs::normalize(path);
+        matches!(self.cache.map.get(&model_key(&path, false, false, &[])), Some(None))
+    }
+
+    /// [`Self::failed`] for [`Self::model_swapped`]'s key.
+    pub fn failed_swapped(&self, path: &str, first_person: bool, swaps: &[AltTexture]) -> bool {
+        let path = fnv_vfs::normalize(path);
+        matches!(self.cache.map.get(&model_key(&path, false, first_person, swaps)), Some(None))
+    }
+
+    fn lookup_or_ask(&self, path: &str, keep_cpu: bool, first_person: bool, swaps: &[AltTexture], attachment: bool) -> Option<Arc<PreparedModel>> {
+        let path = fnv_vfs::normalize(path);
+        let key = model_key(&path, keep_cpu, first_person, swaps);
+        if let Some(m) = self.cache.map.get(&key) {
+            return m.clone();
+        }
+        self.requests.ask(ModelRequest { path, keep_cpu, first_person, swaps: swaps.to_vec(), attachment, worker: false });
+        None
+    }
+}
+
+
 impl ModelCtx<'_> {
+    /// Prepare what [`ModelRead`] consumers asked for, on this (the loading) system's
+    /// thread: one apply point instead of six `ResMut`s in every consumer. Called by the
+    /// frame's loader (`nvforever::world::take_cell_work`, `PreUpdate`).
+    pub fn apply_requests(&mut self, requests: &ModelRequests) {
+        for r in requests.take() {
+            if r.attachment {
+                self.model_for_attachment(&r.path);
+            } else if r.worker {
+                // A worker fetch, as `models_ready`/`request_model_with_cpu` ask: the
+                // caller waits for `take_fetched`, it did not want a synchronous read.
+                let key = model_key(&r.path, r.keep_cpu, r.first_person, &r.swaps);
+                let c = &self.cache;
+                if !(c.map.contains_key(&key) || c.fetched.contains_key(&key) || c.fetching.contains_key(&key)) {
+                    self.fetch(key, r.path, r.keep_cpu, r.swaps, &mut None);
+                }
+            } else {
+                self.load_as(&r.path, r.keep_cpu, r.first_person, &r.swaps);
+            }
+        }
+    }
+
     /// The string extra data named `key` (`UPB`, `Prn`) of the model's named nodes, by
     /// node name. Reads the file again the first time: for the few models that need it (a
     /// weapon whose parts hang from different bones); cached, as every NPC holding the
