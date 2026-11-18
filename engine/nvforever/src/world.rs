@@ -13,7 +13,7 @@ use fnv_world::placed::{base_object, placement, BaseObject, Placement};
 use fnv_world::transform::ref_rotation;
 use fnv_world::alt_textures::AltTexture;
 use fnv_world::{cell_of, WorldIndex, CELL_SIZE};
-use nvf_assets::actor::{ActorCtx, ActorParts};
+use nvf_assets::actor::{ActorBone, ActorCtx, ActorParts};
 use nvf_assets::model::{ModelCtx, PreparedModel};
 use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
@@ -719,12 +719,16 @@ fn upload_bytes_per_frame() -> usize {
 /// loading screen and before the start square is in.
 pub fn take_cell_work(
     mut models: ModelCtx,
+    requests: Res<nvf_assets::model::ModelRequests>,
     time: Res<Time<Real>>,
     streamer: Res<Streamer>,
     loading: Option<Res<nvf_play::loading::Loading>>,
     bytes: Option<ResMut<bevy::render::render_asset::RenderAssetBytesPerFrame>>,
 ) {
     let free = !streamer.settled || loading.is_some_and(|l| l.unseen_frames());
+    // What read-only consumers (`ModelRead`) asked for last frame, on this thread and
+    // before the worker results: a model they missed is held from this `PreUpdate` on.
+    models.apply_requests(&requests);
     models.take_fetched(time.elapsed_secs_f64(), (!free).then_some(TAKE_IN_BUDGET));
     let limit = (!free).then(upload_bytes_per_frame);
     if let Some(mut b) = bytes.filter(|b| b.max_bytes != limit) {
@@ -846,7 +850,7 @@ pub fn loading_gate(
 /// is a yaw about the world's up axis.
 pub fn face_billboards(
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
-    mut trees: Query<(&mut Transform, &GlobalTransform), With<TreeBillboard>>,
+    mut trees: Query<(&mut Transform, &GlobalTransform), (With<TreeBillboard>, Without<ActorBone>)>,
 ) {
     let Ok(cam) = camera.single() else { return };
     let eye = bevy_to_game(cam.translation());

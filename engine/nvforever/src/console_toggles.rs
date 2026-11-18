@@ -39,9 +39,15 @@ pub struct Hidden {
     pub leaves: bool,
 }
 
+/// Whether the console asked for a toggle this frame: the exclusive [`apply`] node is
+/// skipped, without its `&mut World` work, on every frame nothing asked.
+fn asked(toggles: Option<Res<RenderToggles>>) -> bool {
+    toggles.is_some_and(|t| !t.0.is_empty())
+}
+
 pub fn register(app: &mut App) {
     app.init_resource::<Hidden>()
-        .add_systems(Update, apply.after(nvf_play::PlaySet::Ui))
+        .add_systems(Update, apply.after(nvf_play::PlaySet::Ui).run_if(asked))
         .add_systems(PostUpdate, (hide_sky, hide_water, (hide_leaves, hide_trees).chain()).before(VisibilitySystems::VisibilityPropagate));
 }
 

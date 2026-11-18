@@ -56,7 +56,7 @@ use fnv_sim::FormId;
 use nvf_assets::anim_play::{Clip, Playing};
 use nvf_assets::material_anim::RigMaterials;
 use nvf_assets::model::PreparedModel;
-use nvf_assets::model::ModelCtx;
+use nvf_assets::model::ModelRead;
 use nvf_play::script::ScriptState;
 use nvf_play::script_draw::ScriptDrawnRig;
 use std::collections::{BTreeMap, HashMap};
@@ -442,7 +442,7 @@ pub fn publish_poses(poses: Option<ResMut<nvf_play::phys::ObjectPoses>>, rigs: Q
 
 /// A model a script enabled at run time (`nvf_play::script_draw`) whose rig has named
 /// sequences gets a [`GroupRig`] as render streaming's do (world.rs).
-fn script_drawn(mut commands: Commands, mut models: ModelCtx, added: Query<(Entity, &ScriptDrawnRig), Added<ScriptDrawnRig>>) {
+fn script_drawn(mut commands: Commands, models: ModelRead, added: Query<(Entity, &ScriptDrawnRig), Added<ScriptDrawnRig>>) {
     for (e, d) in &added {
         let Some(model) = models.model(&d.path) else { continue };
         let mut rig = GroupRig::new(d.reference, model, &d.path, d.nodes.clone());

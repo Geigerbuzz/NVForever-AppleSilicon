@@ -71,7 +71,7 @@ use nvf_play::combat::{is_dead, ActorHit};
 use nvf_play::script::ScriptState;
 use nvf_play::sfx::{PlaySound, Sfx, SoundSource};
 use fnv_actor::anim_sounds::{creature_key_type, creature_sound, creature_sound_type_name, creature_sounds, pick_creature_sound, CreatureSound};
-use nvf_play::sim::SimState;
+use nvf_play::sim::SimTables;
 use nvf_play::{Location, PlayWorld};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -751,7 +751,7 @@ fn door_sounds(
     sfx: Option<Res<Sfx>>,
     mut doors: MessageReader<DoorSound>,
     rigs: Query<(&DoorRig, &GlobalTransform)>,
-    sim: Option<Res<SimState>>,
+    sim: Option<Res<SimTables>>,
     d: Res<PlayWorld>,
     mut out: MessageWriter<PlaySound>,
 ) {

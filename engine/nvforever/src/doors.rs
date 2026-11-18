@@ -7,6 +7,7 @@
 //! §1]; the Lucky 38's outer door's "Close" holds it open (`DoorMotion::closed`, #1541).
 
 use bevy::prelude::*;
+use nvf_assets::actor::ActorBone;
 use nvf_assets::anim_play::Playing;
 use nvf_assets::model::PreparedModel;
 use nvf_play::doors::{initial_open, DoorTiming, Doors};
@@ -41,7 +42,7 @@ impl DoorRig {
 
 /// A door a script enabled at run time (`nvf_play::script_draw`) gets a [`DoorRig`] as
 /// render streaming's do (world.rs), so it is posed open and shut (#2420).
-pub fn script_drawn(mut commands: Commands, mut models: nvf_assets::model::ModelCtx, added: Query<(Entity, &nvf_play::script_draw::ScriptDrawnDoor), Added<nvf_play::script_draw::ScriptDrawnDoor>>) {
+pub fn script_drawn(mut commands: Commands, models: nvf_assets::model::ModelRead, added: Query<(Entity, &nvf_play::script_draw::ScriptDrawnDoor), Added<nvf_play::script_draw::ScriptDrawnDoor>>) {
     for (e, d) in &added {
         let Some(model) = models.model(&d.path) else { continue };
         commands.entity(e).insert(DoorRig::new(d.reference, model, &d.path, d.nodes.clone(), d.open_by_default));
@@ -66,7 +67,7 @@ pub fn open_all(rigs: Query<&DoorRig, Added<DoorRig>>, mut doors: ResMut<Doors>)
 }
 
 /// Pose each drawn door whose state changed since it was last shown.
-pub fn pose(doors: Res<Doors>, mut rigs: Query<&mut DoorRig>, mut transforms: Query<&mut Transform>) {
+pub fn pose(doors: Res<Doors>, mut rigs: Query<&mut DoorRig>, mut transforms: Query<&mut Transform, Without<ActorBone>>) {
     for mut rig in &mut rigs {
         let Some(want) = doors.get(rig.form_id).map(|d| d.motion.pose()) else { continue };
         if rig.shown == Some(want) {

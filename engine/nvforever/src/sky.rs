@@ -66,6 +66,7 @@ use fnv_world::sky::{
     climate, default_weather, eligible, global_value, moon_phase, roll, roll_due, smoothstep, sun_direction, weather, Climate, ColorType,
     RegionWeather, Weather, WeatherChoice, MOON_PHASES,
 };
+use nvf_assets::actor::ActorBone;
 use nvf_assets::{GameData, TextureCache};
 use std::f32::consts::PI;
 
@@ -1788,7 +1789,7 @@ pub fn update_clouds(
     mut materials: ResMut<Assets<SkyMaterial>>,
     upgrade: Option<Res<CloudUpgrade>>,
     cam: Query<&Transform, (With<FlyCam>, Without<CloudLayer>)>,
-    mut clouds: Query<(&mut CloudLayer, &MeshMaterial3d<SkyMaterial>, &mut Transform, &mut Visibility), Without<FlyCam>>,
+    mut clouds: Query<(&mut CloudLayer, &MeshMaterial3d<SkyMaterial>, &mut Transform, &mut Visibility), (Without<FlyCam>, Without<ActorBone>)>,
     mut logged: Local<Option<u32>>,
 ) {
     let Ok(cam_t) = cam.single() else { return };
@@ -1883,8 +1884,8 @@ pub fn update_clouds(
 pub fn update_night_sky(
     sky: Res<SkyState>,
     cam: Query<&Transform, (With<FlyCam>, Without<Stars>, Without<MoonDisc>)>,
-    mut stars: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>, &mut Visibility), (With<Stars>, Without<FlyCam>, Without<MoonDisc>)>,
-    mut moon: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>, &mut MoonDisc), (Without<FlyCam>, Without<Stars>)>,
+    mut stars: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>, &mut Visibility), (With<Stars>, Without<FlyCam>, Without<MoonDisc>, Without<ActorBone>)>,
+    mut moon: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>, &mut MoonDisc), (Without<FlyCam>, Without<Stars>, Without<ActorBone>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
     mut last: Local<Option<(f32, f32)>>,
 ) {
@@ -1959,7 +1960,7 @@ pub fn drive_moonlight(
     settings: Res<Moonlight>,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
     lights: Query<Entity, With<MoonLight>>,
-    mut moon: Query<(&mut DirectionalLight, &mut Transform, Has<CascadeShadowConfig>), With<MoonLight>>,
+    mut moon: Query<(&mut DirectionalLight, &mut Transform, Has<CascadeShadowConfig>), (With<MoonLight>, Without<ActorBone>)>,
 ) {
     let (_, moon_vis) = sky.night_visibility();
     let share = if sky.interior.is_some() || !sky.climate.has_moon() {
@@ -2143,8 +2144,8 @@ pub fn update_sky(
     mut clear: ResMut<ClearColor>,
     mut ambient: ResMut<GlobalAmbientLight>,
     cam: Query<(&Transform, &mut DistanceFog), (With<FlyCam>, Without<SkyDome>, Without<Sun>, Without<CloudLayer>)>,
-    mut dome: Query<(&Mesh3d, &SkyDome, &mut Transform), (Without<FlyCam>, Without<Sun>, Without<CloudLayer>)>,
-    mut sun: Query<(&mut DirectionalLight, &mut Transform), (With<Sun>, Without<FlyCam>, Without<SkyDome>, Without<CloudLayer>)>,
+    mut dome: Query<(&Mesh3d, &SkyDome, &mut Transform), (Without<FlyCam>, Without<Sun>, Without<CloudLayer>, Without<ActorBone>)>,
+    mut sun: Query<(&mut DirectionalLight, &mut Transform), (With<Sun>, Without<FlyCam>, Without<SkyDome>, Without<CloudLayer>, Without<ActorBone>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
     mut flashed: Local<bool>,
     mut dome_shown: Local<Option<DomeShown>>,

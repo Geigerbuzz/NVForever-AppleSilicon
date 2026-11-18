@@ -8,7 +8,7 @@ use crate::sky::{SkyState, Sun};
 use crate::water::DistantWater;
 use crate::world::{bevy_to_game, Streamer, WorldData};
 use nvf_play::phys::PhysState;
-use nvf_play::sim::SimState;
+use nvf_play::sim::SimTables;
 use fnv_sim::FormId;
 use bevy::camera::Exposure;
 use bevy::pbr::{DistanceFog, FogFalloff};
@@ -40,7 +40,7 @@ fn water_above(
     streamer: &Streamer,
     dw: &mut DistantWater,
     phys: Option<&PhysState>,
-    sim: Option<&SimState>,
+    sim: Option<&SimTables>,
     placed_types: &mut HashMap<u32, Option<u32>>,
     cam_game: Vec3,
 ) -> Option<(f32, u32)> {
@@ -90,7 +90,7 @@ pub fn underwater_fog(
     sun: Query<&DirectionalLight, With<Sun>>,
     mut cam: Query<(&GlobalTransform, &mut DistanceFog, Option<&Exposure>), crate::fly::WorldCamera>,
     phys: Option<Res<PhysState>>,
-    sim: Option<Res<SimState>>,
+    sim: Option<Res<SimTables>>,
     mut types: Local<WaterTypes>,
     mut placed_types: Local<HashMap<u32, Option<u32>>>,
     mut was_under: Local<bool>,
