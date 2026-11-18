@@ -33,8 +33,11 @@ u16 is a calling-reference prefix (script-functions.md §3.2).
 - The u16 after `01` counts the bytes that follow **including itself** (case 01: `01 0b
   00` then 9 more bytes) [observed: cases 01, 07]. `01` is [hypothesis: an argument
   count].
-- `while`'s and `foreach`'s u32 is a jump size (case 07: 0x54) [hypothesis: bytes to
-  skip to after `loop`, as Begin's block length].
+- `while`'s and `foreach`'s u32 is little-endian and is the absolute offset in the
+  script's bytecode of the statement just after the matching `loop` (the byte just past
+  the `loop` statement), not a length from the statement [observed 2026-11-18: every
+  native `while` and `foreach` in the owner's load order that closes normally points
+  there; two shipped `while` jumps do not land on a statement boundary at all].
 - The let macro compiles exactly like `let`: `iA = 10` and `let iA := 10` give the same
   body [observed: cases 01, 03]; `iA += 10` likewise [observed: cases 04, 05].
 - **`if eval <expr>`** is the base game's `If` (0x0016) whose ASCII condition holds a call

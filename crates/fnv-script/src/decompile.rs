@@ -267,7 +267,19 @@ impl Decompiler<'_> {
                 Stmt::Return => out.push("return".into()),
                 Stmt::Call { call } => out.push(self.call_stmt(call)),
                 Stmt::Let { expr } => out.push(format!("let {}", self.xexpr(expr))),
-                Stmt::Eval { expr } => out.push(format!("eval {}", self.xexpr(expr))),
+                Stmt::Eval { expr } => {
+                    let line = match expr {
+                        XExpr::Call { call }
+                            if call.on.is_none()
+                                && matches!(&call.func, FuncId::Name(n) if n.eq_ignore_ascii_case("print"))
+                                && call.args.len() == 1 =>
+                        {
+                            format!("print {}", self.xexpr(&call.args[0]))
+                        }
+                        _ => format!("eval {}", self.xexpr(expr)),
+                    };
+                    out.push(line);
+                }
                 Stmt::While { cond, body } => {
                     out.push(format!("while {}", self.xexpr(cond)));
                     self.stmts(body, out);

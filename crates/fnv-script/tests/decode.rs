@@ -369,10 +369,20 @@ fn xcall_native(op: u16, on: u16, blob: &[u8]) -> Vec<u8> {
 }
 /// A native `let` statement: `01`, u16 length (counts itself), expression.
 fn xlet(expr: &[u8]) -> Vec<u8> {
-    st(0x1539, &[vec![1], le16((expr.len() + 2) as u16), expr.to_vec()].concat())
+    st(0x1539, &xframed(expr))
 }
 fn xeval(expr: &[u8]) -> Vec<u8> {
-    st(0x153A, &[vec![1], le16((expr.len() + 2) as u16), expr.to_vec()].concat())
+    st(0x153A, &xframed(expr))
+}
+/// The `01`, u16 length (counts itself), expression body native statements share.
+fn xframed(expr: &[u8]) -> Vec<u8> {
+    [vec![1], le16((expr.len() + 2) as u16), expr.to_vec()].concat()
+}
+fn xprint(expr: &[u8]) -> Vec<u8> {
+    st(0x1541, &xframed(expr))
+}
+fn xjump(op: u16, jump: u32, expr: &[u8]) -> Vec<u8> {
+    st(op, &[jump.to_le_bytes().to_vec(), xframed(expr)].concat())
 }
 
 #[test]
@@ -472,6 +482,79 @@ fn native_let_and_eval_statements() {
     assert_eq!(d.report.raw_statements, 1);
     assert!(matches!(&d.program.top[0], Stmt::Raw { opcode: 0x1539, .. }));
     assert!(d.report.issues.iter().any(|i| i.kind == "raw_statement" && i.detail.contains("native let")));
+}
+
+#[test]
+fn native_loops_and_print() {
+    let t = table();
+
+    // SD_RadiantInfinium's own foreach expression at 0x01012881 line 11:
+    // `foreach <array 6> <- <array 4>` (the `<-` is the final 0x1A).
+    let foreach_expr = [xvar(3, 0, 6), xvar(3, 0, 4), vec![0x1A]].concat();
+    let inner = [st(0x153E, &[]), st(0x153F, &[])].concat();
+    let head_len = 4 + 4 + 1 + 2 + foreach_expr.len();
+    let jump = (4 + head_len + inner.len() + 4) as u32;
+    let bytes = [st(0x1D, &[]), xjump(0x153D, jump, &foreach_expr), inner, st(0x153C, &[])].concat();
+    let d = run(&t, &bytes);
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    assert!(d.report.issues.is_empty(), "{:?}", d.report.issues);
+    let Stmt::ForEach { head, body } = &d.program.top[0] else { panic!("not a foreach: {:?}", d.program.top[0]) };
+    assert_eq!(head.var, XExpr::Var {
+        var: VarRef { on: None, var: VarSlot::Local { index: 6, letter: VarLetter::Float } },
+        form: false,
+    });
+    assert_eq!(head.source, XExpr::Var {
+        var: VarRef { on: None, var: VarSlot::Local { index: 4, letter: VarLetter::Float } },
+        form: false,
+    });
+    assert_eq!(body, &[Stmt::Continue, Stmt::Break]);
+    let lines = text(&t, &unit(&[], vec![], bytes.clone()), &d);
+    assert!(lines.iter().any(|l| l.starts_with("foreach ")), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "loop"), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("#0x153")), "{lines:?}");
+
+    // A subscripted source: `foreach a <- b[1]`.
+    let subscript_expr = [xvar(3, 0, 6), xvar(3, 0, 4), xbyte(1), vec![0x18], vec![0x1A]].concat();
+    let head_len = 4 + 4 + 1 + 2 + subscript_expr.len();
+    let jump = (4 + head_len + 4) as u32;
+    let bytes = [st(0x1D, &[]), xjump(0x153D, jump, &subscript_expr), st(0x153C, &[])].concat();
+    let d = run(&t, &bytes);
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    let Stmt::ForEach { head, .. } = &d.program.top[0] else { panic!("not a foreach") };
+    assert!(matches!(&head.source, XExpr::Binary { op: XOp::Subscript, .. }));
+
+    // A real `while` body from the owner's load order: `while (i -= 1) > 0`.
+    let while_expr = [xvar(1, 0, 0x148C), xbyte(1), vec![0x20], xbyte(0), vec![0x06]].concat();
+    let head_len = 4 + 4 + 1 + 2 + while_expr.len();
+    let jump = (4 + head_len + 4) as u32;
+    let bytes = [st(0x1D, &[]), xjump(0x153B, jump, &while_expr), st(0x153C, &[])].concat();
+    let d = run(&t, &bytes);
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    assert!(d.report.issues.is_empty(), "{:?}", d.report.issues);
+    let Stmt::While { cond, body } = &d.program.top[0] else { panic!("not a while: {:?}", d.program.top[0]) };
+    assert!(matches!(cond, XExpr::Binary { op: XOp::Gt, .. }), "{cond:?}");
+    assert!(body.is_empty());
+    let lines = text(&t, &unit(&[], vec![], bytes.clone()), &d);
+    assert_eq!(lines.first().map(String::as_str), Some("scriptname"));
+    assert!(lines[1].starts_with("while "), "{lines:?}");
+    assert_eq!(lines.last().map(String::as_str), Some("loop"));
+
+    // The jump is checked but stays metadata: SD's real body has jump 1001, which does
+    // not land after this small test loop. The loop still decodes, with one issue.
+    let bytes = [st(0x1D, &[]), xjump(0x153D, 1001, &foreach_expr), st(0x153C, &[])].concat();
+    let d = run(&t, &bytes);
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    assert!(matches!(&d.program.top[0], Stmt::ForEach { .. }));
+    assert!(d.report.issues.iter().any(|i| i.kind == "loop_jump_mismatch"), "{:?}", d.report.issues);
+
+    // `Print <expression>`: the body is the expression, wrapped as Print's argument.
+    let print_expr = [vec![b'S'], string("Found 0 valid actors")].concat();
+    let d = run(&t, &xprint(&print_expr));
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    let Stmt::Eval { expr: XExpr::Call { call } } = &d.program.top[0] else { panic!("not an eval print") };
+    assert_eq!(call.args, [XExpr::Str { s: "Found 0 valid actors".into() }]);
+    let lines = text(&t, &unit(&[], vec![], xprint(&print_expr)), &d);
+    assert_eq!(lines, ["print \"Found 0 valid actors\""]);
 }
 
 #[test]

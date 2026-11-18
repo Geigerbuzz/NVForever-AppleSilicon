@@ -28,6 +28,19 @@ pub mod op {
     /// xNVSE's `eval`: the same body as [`LET`] when it is a statement (§1); also a
     /// function inside a base-game expression (§2).
     pub const EVAL: u16 = 0x153A;
+    /// xNVSE's `while <expression>`: u32 jump, then the body [`LET`] uses (§1).
+    pub const WHILE: u16 = 0x153B;
+    /// xNVSE's `loop`: empty (§1).
+    pub const LOOP: u16 = 0x153C;
+    /// xNVSE's `foreach <var> <- <expression>`: u32 jump, then the body [`LET`] uses;
+    /// the expression ends in the `<-` operator (§1, §3).
+    pub const FOREACH: u16 = 0x153D;
+    /// xNVSE's `continue`: empty (§1).
+    pub const CONTINUE: u16 = 0x153E;
+    /// xNVSE's `break`: empty (§1).
+    pub const BREAK: u16 = 0x153F;
+    /// xNVSE's `Print <expression>`: the body [`LET`] uses (§1).
+    pub const PRINT: u16 = 0x1541;
     /// xNVSE's `SetFunctionValue <expr>` statement: `01`, u16 length, expression (§1).
     pub const SET_FUNCTION_VALUE: u16 = 0x1546;
     /// NVForever's own statement for `let` (docs/spec-notes/script-compiler.md §8): the
@@ -202,8 +215,8 @@ enum Piece {
     ElseIf { skip: u16, cond: Expr },
     Else { skip: u16 },
     EndIf,
-    While(XExpr),
-    ForEach(XForEach),
+    While { cond: XExpr, jump: Option<usize> },
+    ForEach { head: XForEach, jump: Option<usize> },
     Loop,
     Stmt(Stmt),
 }
@@ -217,10 +230,16 @@ struct LoopFrame {
 }
 
 impl LoopFrame {
+    fn jump(&self) -> Option<usize> {
+        match &self.head {
+            Piece::While { jump, .. } | Piece::ForEach { jump, .. } => *jump,
+            _ => None,
+        }
+    }
     fn finish(self) -> Stmt {
         match self.head {
-            Piece::While(cond) => Stmt::While { cond, body: self.body },
-            Piece::ForEach(head) => Stmt::ForEach { head, body: self.body },
+            Piece::While { cond, .. } => Stmt::While { cond, body: self.body },
+            Piece::ForEach { head, .. } => Stmt::ForEach { head, body: self.body },
             _ => Stmt::Raw { opcode: op::X_LOOP, body: vec![] },
         }
     }
@@ -897,6 +916,16 @@ fn native_lambda(c: &Ctx<'_>, bytes: &[u8]) -> Result<XExpr, String> {
 /// A native extender expression (§3): a postfix (RPN) stream of tokens and one-byte
 /// operators, evaluated here into the same [`XExpr`] tree our compiler writes.
 fn xexpr_native(c: &Ctx<'_>, bytes: &[u8], depth: usize) -> Result<XExpr, String> {
+    let mut stack = xexpr_native_stack(c, bytes, depth, false)?;
+    if stack.len() != 1 {
+        return Err(format!("expression leaves {} value(s)", stack.len()));
+    }
+    stack.pop().ok_or_else(|| "empty expression".into())
+}
+
+/// [`xexpr_native`] without the one-value rule: with `foreach_head`, the closing `<-`
+/// returns the loop variable and source that are on the stack.
+fn xexpr_native_stack(c: &Ctx<'_>, bytes: &[u8], depth: usize, foreach_head: bool) -> Result<Vec<XExpr>, String> {
     if depth > 64 {
         return Err("expressions nest too deeply".into());
     }
@@ -965,7 +994,12 @@ fn xexpr_native(c: &Ctx<'_>, bytes: &[u8], depth: usize) -> Result<XExpr, String
                     other => return Err(format!("-> with a non-string key ({other:?})")),
                 }
             }
-            0x1A => return Err(format!("`<-` at byte {at} outside a foreach head")),
+            0x1A => {
+                if foreach_head && r.left() == 0 {
+                    return Ok(stack);
+                }
+                return Err(format!("`<-` at byte {at} outside a foreach head"));
+            }
             0x16 | 0x17 | 0x19 | 0x26 | 0x27 => {
                 return Err(format!("bracket token 0x{tok:02X} at byte {at}"))
             }
@@ -988,14 +1022,23 @@ fn xexpr_native(c: &Ctx<'_>, bytes: &[u8], depth: usize) -> Result<XExpr, String
             }
         }
     }
-    if stack.len() != 1 {
-        return Err(format!("expression leaves {} value(s)", stack.len()));
-    }
-    stack.pop().ok_or_else(|| "empty expression".into())
+    Ok(stack)
 }
 
-/// A native statement body: `01`, u16 length (counts itself), extender expression.
-fn native_statement(c: &Ctx<'_>, body: &[u8]) -> Result<XExpr, String> {
+/// The `foreach` head is one expression stack ending in `<-`: the variable it binds is
+/// below the source.
+fn native_foreach(c: &Ctx<'_>, bytes: &[u8], depth: usize) -> Result<XForEach, String> {
+    let mut stack = xexpr_native_stack(c, bytes, depth, true)?;
+    if stack.len() != 2 {
+        return Err(format!("foreach head leaves {} value(s), not a variable and a source", stack.len()));
+    }
+    let source = stack.pop().ok_or("foreach head has no source")?;
+    let var = stack.pop().ok_or("foreach head has no variable")?;
+    Ok(XForEach { var, source })
+}
+
+/// The expression bytes of a native statement body (`01`, u16 length counting itself).
+fn native_framed<'a>(body: &'a [u8]) -> Result<&'a [u8], String> {
     let mut r = Rd::new(body);
     if xu8(&mut r)? != 1 {
         return Err("body does not start with 01".into());
@@ -1004,8 +1047,22 @@ fn native_statement(c: &Ctx<'_>, body: &[u8]) -> Result<XExpr, String> {
     if len < 2 || body.len() != len + 1 {
         return Err(format!("framing length {len} does not match a {} byte body", body.len()));
     }
-    let e = r.take(len - 2).ok_or_else(|| format!("expression of {len} byte(s) overruns the body"))?;
-    xexpr_native(c, e, 0)
+    r.take(len - 2).ok_or_else(|| format!("expression of {len} byte(s) overruns the body"))
+}
+
+/// A native statement body that starts with a u32 jump: its expression bytes and the
+/// jump. The GECK writes the jump little-endian as the script offset just past the
+/// `loop` that closes the statement [observed: every native while/foreach in the
+/// owner's load order].
+fn native_jump_framed<'a>(body: &'a [u8]) -> Result<(u32, &'a [u8]), String> {
+    let mut r = Rd::new(body);
+    let jump = xu32(&mut r)?;
+    Ok((jump, native_framed(&body[r.i..])?))
+}
+
+/// A native statement body: `01`, u16 length (counts itself), extender expression.
+fn native_statement(c: &Ctx<'_>, body: &[u8]) -> Result<XExpr, String> {
+    xexpr_native(c, native_framed(body)?, 0)
 }
 
 /// `Set` target: `s`/`f` + u16, `G` + u16, or `r` + u16 + `s`/`f` + u16.
@@ -1052,6 +1109,55 @@ fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
             return Piece::Stmt(Stmt::Eval { expr: XExpr::Call { call } });
         }
     }
+    if f.opcode == op::WHILE {
+        if f.on.is_some() {
+            return raw(c, "reference prefix before while");
+        }
+        return match native_jump_framed(f.body) {
+            Ok((jump, e)) => match xexpr_native(c, e, 0) {
+                Ok(cond) => Piece::While { cond, jump: Some(jump as usize) },
+                Err(why) => raw(c, &format!("native while: {why}")),
+            },
+            Err(why) => raw(c, &format!("native while: {why}")),
+        };
+    }
+    if f.opcode == op::FOREACH {
+        if f.on.is_some() {
+            return raw(c, "reference prefix before foreach");
+        }
+        return match native_jump_framed(f.body) {
+            Ok((jump, e)) => match native_foreach(c, e, 0) {
+                Ok(head) => Piece::ForEach { head, jump: Some(jump as usize) },
+                Err(why) => raw(c, &format!("native foreach: {why}")),
+            },
+            Err(why) => raw(c, &format!("native foreach: {why}")),
+        };
+    }
+    if f.opcode == op::PRINT {
+        if f.on.is_some() {
+            return raw(c, "reference prefix before print");
+        }
+        return match native_statement(c, f.body) {
+            Ok(arg) => {
+                let call = XCall { on: None, func: FuncId::Name("Print".into()), args: vec![arg] };
+                Piece::Stmt(Stmt::Eval { expr: XExpr::Call { call } })
+            }
+            Err(why) => raw(c, &format!("native print: {why}")),
+        };
+    }
+    if f.opcode == op::LOOP || f.opcode == op::CONTINUE || f.opcode == op::BREAK {
+        if f.on.is_some() {
+            return raw(c, "reference prefix before a loop statement");
+        }
+        if !f.body.is_empty() {
+            return raw(c, "native loop statement with a body");
+        }
+        return match f.opcode {
+            op::LOOP => Piece::Loop,
+            op::CONTINUE => Piece::Stmt(Stmt::Continue),
+            _ => Piece::Stmt(Stmt::Break),
+        };
+    }
     if f.opcode >= op::FIRST_FUNCTION && f.opcode != 0xFFFF {
         return Piece::Stmt(Stmt::Call { call: call(c, f.on, f.opcode, f.body) });
     }
@@ -1078,11 +1184,11 @@ fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
             Err(_) => raw(c, "unreadable extended statement"),
         },
         op::X_WHILE => match serde_json::from_slice(f.body) {
-            Ok(e) => Piece::While(e),
+            Ok(cond) => Piece::While { cond, jump: None },
             Err(_) => raw(c, "unreadable extended statement"),
         },
         op::X_FOREACH => match serde_json::from_slice(f.body) {
-            Ok(h) => Piece::ForEach(h),
+            Ok(head) => Piece::ForEach { head, jump: None },
             Err(_) => raw(c, "unreadable extended statement"),
         },
         op::X_EVAL => match serde_json::from_slice(f.body) {
@@ -1305,11 +1411,16 @@ pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
                     push(&mut stack, &mut loops, &mut block, &mut prog.top, s);
                 }
             },
-            Piece::While(_) | Piece::ForEach(_) => {
+            Piece::While { .. } | Piece::ForEach { .. } => {
                 loops.push(LoopFrame { head: p, ifs: std::mem::take(&mut stack), body: Vec::new() });
             }
             Piece::Loop => match loops.pop() {
                 Some(mut l) => {
+                    if let Some(jump) = l.jump() {
+                        if jump != f.end {
+                            c.issue("loop_jump_mismatch", format!("jump {jump} does not land after the loop at {}", f.end));
+                        }
+                    }
                     if !stack.is_empty() {
                         c.issue("if_open_at_loop", String::new());
                         close_ifs(&mut stack, &mut l.body);
