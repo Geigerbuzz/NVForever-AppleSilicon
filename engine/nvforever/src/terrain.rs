@@ -42,6 +42,20 @@
 //! Without bindless textures (a material would need eight more textures than such a GPU
 //! can bind beside the standard ones) every layer keeps its blended draw.
 //!
+//! # Zero-opacity layers
+//!
+//! A folded layer of opacity 0 contributes nothing: its share is `saturate(opacity) x the
+//! texture's alpha` = 0, and a `mix` by 0 is the value it started from. terrain.wesl
+//! therefore skips the iteration before reading anything, so that layer's diffuse and
+//! normal map are not sampled (a ground fragment's 12-14 samples fall to about 6 where
+//! 2.2 of 6 layers are painted). Opacity comes from the vertices, so a triangle outside a
+//! layer skips it as a whole, and a layer border costs a divergent branch on one row of
+//! fragments, whose share is 0 anyway. Height blending's path skips the same way and
+//! leaves its zero texel, share and weight for that layer; the anti-tiled path already
+//! read only where a share can be above 0 (module notes, "Anti-tiling"). Start-up
+//! comparison aid `NVF_TERRAIN_LAYERS=all` reads every held layer again (the pipeline's
+//! `TERRAIN_ALL_LAYERS`, terrain.wesl): the old path, for A/B runs.
+//!
 //! # Height blending
 //!
 //! [design, #2550; docs/design/graphics-enhanced.md §3.12] The settings switch Terrain
@@ -306,6 +320,32 @@ fn log_height_blend_params() {
     info!("terrain: height blend parameters algorithm=depth depth={} gain={} source={} height_limit=0.25 (start-up configuration; graphics switch enables)", p.depth, p.gain, if p.local { "local" } else { "global" });
 }
 
+/// Whether every held layer's maps are read even at opacity 0 (module notes, "Zero-opacity
+/// layers"): start-up comparison aid `NVF_TERRAIN_LAYERS=all` restores the old reads;
+/// anything else (and no variable) keeps the skip, which is exact.
+fn all_layers() -> bool {
+    static ALL: OnceLock<bool> = OnceLock::new();
+    *ALL.get_or_init(|| match std::env::var("NVF_TERRAIN_LAYERS") {
+        Ok(value) if value == "all" => true,
+        Ok(value) => {
+            warn!("terrain: NVF_TERRAIN_LAYERS={value:?} is not 'all'; reading only layers whose opacity is above 0");
+            false
+        }
+        Err(std::env::VarError::NotPresent) => false,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            warn!("terrain: non-Unicode NVF_TERRAIN_LAYERS; reading only layers whose opacity is above 0");
+            false
+        }
+    })
+}
+
+fn log_all_layers() {
+    info!(
+        "terrain: folded layers {} (start-up comparison aid NVF_TERRAIN_LAYERS=all keeps the old reads)",
+        if all_layers() { "all read, opacity 0 included" } else { "read only where opacity is above 0" }
+    );
+}
+
 /// Bit of `counts.w` set while the material blends by height (the pipeline's
 /// `TERRAIN_HEIGHT_BLEND` decides what is drawn; the bit records the material's state).
 pub const FEATURE_HEIGHT_BLEND: u32 = 1;
@@ -350,6 +390,20 @@ fn height_blend_def(descriptor: &mut RenderPipelineDescriptor, key: TerrainLayer
     }
 }
 
+/// terrain.wesl's comparison mode, in the main pass only as [`height_blend_def`]: with
+/// [`all_layers`] every held layer is read even at opacity 0 (`TERRAIN_ALL_LAYERS`); without
+/// it the shader skips those reads, which is the default and exact (module notes,
+/// "Zero-opacity layers").
+fn all_layers_def(descriptor: &mut RenderPipelineDescriptor, all: bool) {
+    use bevy::shader::ShaderDefVal;
+    if !all || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push("TERRAIN_ALL_LAYERS".into());
+    }
+}
+
 impl MaterialExtension for TerrainLayers {
     fn fragment_shader() -> ShaderRef {
         SHADER.into()
@@ -364,6 +418,7 @@ impl MaterialExtension for TerrainLayers {
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::depth_equal(descriptor, key.mesh_key);
         height_blend_def(descriptor, key.bind_group_data);
+        all_layers_def(descriptor, all_layers());
         if key.bind_group_data.anti_tiling {
             nvf_assets::terrain_sampling::anti_tiling_defs(descriptor, false);
         }
@@ -380,7 +435,7 @@ impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "terrain.wesl");
         bevy::asset::load_internal_asset!(app, WEIGHTS_SHADER, "terrain_weights.wesl", |s, _| bevy::shader::Shader::from_wesl(s, "embedded://nvforever/terrain_weights.wesl"));
-        app.add_plugins(MaterialPlugin::<TerrainMaterial>::default()).add_systems(Startup, log_height_blend_params).add_systems(PostUpdate, (sync_height_blend, sync_anti_tiling));
+        app.add_plugins(MaterialPlugin::<TerrainMaterial>::default()).add_systems(Startup, (log_height_blend_params, log_all_layers)).add_systems(PostUpdate, (sync_height_blend, sync_anti_tiling));
     }
 }
 
@@ -1425,6 +1480,31 @@ mod tests {
         ] {
             assert!(terrain.contains(line), "terrain.wesl: `{line}`");
         }
+    }
+
+    #[test]
+    fn zero_opacity_layers_are_not_read_unless_all_layers_is_set() {
+        // Both old paths take the layer's opacity first and skip the iteration (so its
+        // diffuse and normal map are not read) when it is 0: the share was 0, the mix left
+        // the surface as it was, and the picture is the same (module notes).
+        let terrain = include_str!("terrain.wesl");
+        for line in ["                let o = saturate(opacity[k]);", "                let share = o * texel.a;", "                paint[k] = o * texel.a;"] {
+            assert!(terrain.contains(line), "terrain.wesl: `{line}`");
+        }
+        assert_eq!(terrain.matches("@if(!TERRAIN_ALL_LAYERS) if o == 0.0 {").count(), 2, "both old paths skip");
+        // The comparison mode is a main-pass def and off unless the start-up aid asks.
+        let main = || RenderPipelineDescriptor { fragment: Some(bevy::render::render_resource::FragmentState { shader_defs: vec!["VERTEX_UVS_A".into()], ..default() }), ..default() };
+        let has = |d: &RenderPipelineDescriptor| d.fragment.as_ref().unwrap().shader_defs.contains(&"TERRAIN_ALL_LAYERS".into());
+        let mut d = main();
+        all_layers_def(&mut d, false);
+        assert!(!has(&d), "the skip is the default and terrain.wesl's @if is off");
+        let mut d = main();
+        all_layers_def(&mut d, true);
+        assert!(has(&d), "NVF_TERRAIN_LAYERS=all keeps the old reads");
+        let mut d = main();
+        d.vertex.shader_defs.push("PREPASS_PIPELINE".into());
+        all_layers_def(&mut d, true);
+        assert!(!has(&d), "the prepass reads no layer");
     }
 
     /// CPU mirror of terrain.wesl's anti-tiled walk over the layers: the ordered shares

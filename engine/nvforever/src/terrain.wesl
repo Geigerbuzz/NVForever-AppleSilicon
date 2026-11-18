@@ -10,6 +10,14 @@
 // colour and the normal are the base's, blended towards each
 // layer's in the layers' order by opacity x the layer texture's alpha, as the layers'
 // own blended draws blended their lit colours over the base; then the surface is lit once.
+//
+// A layer of opacity 0 is not read at all: its share is 0 and its mix leaves the surface
+// as it was, so the picture is the same with its diffuse and normal map unread (terrain.rs
+// "Zero-opacity layers"). Opacity comes from the vertices, so a triangle wholly outside a
+// layer skips it as a whole, and a border triangle branches on one row of fragments, whose
+// share is 0 anyway. The anti-tiled path below already walks its layers that way;
+// TERRAIN_ALL_LAYERS (`NVF_TERRAIN_LAYERS=all`) reads every held layer again, to compare.
+//
 // What follows the lighting is nif_material.wesl's for an opaque lit shape with no emitted
 // light: Bevy's ambient specular taken out again, then fog (and tonemapping in a view
 // without HDR).
@@ -20,7 +28,7 @@
 // height within a depth of the highest score. Height compares raw decoded colour to a
 // global (coarsest mip) or local (coarser mip at the same UV) reference, so a layer
 // comes in through its stones and clumps first. Without it the path below is the one
-// there always was, operation for operation.
+// there always was, operation for operation, except that a layer of opacity 0 is not read.
 //
 // TERRAIN_ANTI_TILING (the Terrain anti-tiling switch, terrain.rs "Anti-tiling", [design,
 // #2551]): every texture (the base's and the layers', diffuse and normal map) is read at a
@@ -403,8 +411,14 @@ fn fragment(
         @if(VERTEX_TANGENTS) let tbn = calculate_tbn_mikktspace(in.world_normal, in.world_tangent);
         @if(!TERRAIN_HEIGHT_BLEND && !TERRAIN_ANTI_TILING) {
             for (var k = 0u; k < min(counts.x, 6u); k += 1u) {
+                let o = saturate(opacity[k]);
+                // Share 0: the mixes below leave the surface as it is, so neither map is
+                // read (terrain.rs "Zero-opacity layers"); NVF_TERRAIN_LAYERS=all reads them.
+                @if(!TERRAIN_ALL_LAYERS) if o == 0.0 {
+                    continue;
+                }
                 let texel = layer_diffuse(k, in.instance_index, uv);
-                let share = saturate(opacity[k]) * texel.a;
+                let share = o * texel.a;
                 var layer_n = plain;
                 @if(VERTEX_TANGENTS) if (counts.y & (1u << k)) != 0u {
                     layer_n = apply_normal_mapping(standard.flags, tbn, false, is_front, layer_normal(k, in.instance_index, uv));
@@ -417,17 +431,24 @@ fn fragment(
         }
         @if(TERRAIN_HEIGHT_BLEND && !TERRAIN_ANTI_TILING) {
             let params = height_params(in.instance_index);
-            // The same reads as above, in the same places (every held layer's diffuse,
-            // the normal maps it has), kept for the weights; the base's diffuse once more.
+            // The same reads as above, in the same places (each layer above opacity 0's
+            // diffuse, the normal maps it has), kept for the weights; the base's diffuse
+            // once more.
             let base_raw = base_diffuse(in.instance_index, uv);
             let n = min(counts.x, 6u);
             var texels = array<vec4<f32>, 6>(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
             var paint = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
             var layer_n = array<vec3<f32>, 6>(plain, plain, plain, plain, plain, plain);
             for (var k = 0u; k < n; k += 1u) {
+                let o = saturate(opacity[k]);
+                // As the ordinary path: share 0 reads nothing, and the zero texel it leaves
+                // keeps `paint[k]`, its share and its weight at 0 (terrain_weights.wesl).
+                @if(!TERRAIN_ALL_LAYERS) if o == 0.0 {
+                    continue;
+                }
                 let texel = layer_diffuse(k, in.instance_index, uv);
                 texels[k] = texel;
-                paint[k] = saturate(opacity[k]) * texel.a;
+                paint[k] = o * texel.a;
                 @if(VERTEX_TANGENTS) if (counts.y & (1u << k)) != 0u {
                     layer_n[k] = apply_normal_mapping(standard.flags, tbn, false, is_front, layer_normal(k, in.instance_index, uv));
                 }

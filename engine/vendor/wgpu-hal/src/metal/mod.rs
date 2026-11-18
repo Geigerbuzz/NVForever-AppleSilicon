@@ -62,16 +62,20 @@ use parking_lot::{Condvar, Mutex, RwLock};
 /// buffer from `MTLCommandBuffer.GPUStartTime`/`GPUEndTime`, which Metal exposes without a
 /// counter sample buffer or a wgpu feature and which are valid in the completion handler.
 /// `NVF_GPU_TIME=1` turns it on; with it off a submit pays one cached env-var check.
-/// The numbers are the GPU's own start/end wall times (host seconds), summed over the
-/// command buffers of a `Queue::submit`; a submit none of whose buffers reported both is
+/// The numbers are the GPU's own start/end wall times (host seconds). Overlapping command
+/// buffers are **merged** before they are summed: with a few frames in flight their
+/// intervals overlap, and a plain sum reports several frames' GPU time as one (measured:
+/// 124 ms a frame at a 16.6 ms frame). A submit none of whose buffers reported both is
 /// counted as untimed. The in-engine profile reads [`take`] once per window.
 pub mod gpu_time {
     use alloc::sync::Arc;
+    use alloc::vec::Vec;
     use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::sync::OnceLock;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    static BUSY_NS: AtomicU64 = AtomicU64::new(0);
+    /// Each command buffer's GPU window in nanoseconds, merged in [`take`].
+    static SPANS: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
     static SUBMITS: AtomicU64 = AtomicU64::new(0);
     static UNTIMED: AtomicU64 = AtomicU64::new(0);
 
@@ -85,8 +89,7 @@ pub mod gpu_time {
         })
     }
 
-    fn add_submit(busy_ns: u64, untimed: u64) {
-        BUSY_NS.fetch_add(busy_ns, Ordering::Relaxed);
+    fn add_submit(untimed: u64) {
         SUBMITS.fetch_add(1, Ordering::Relaxed);
         UNTIMED.fetch_add(untimed, Ordering::Relaxed);
     }
@@ -95,17 +98,25 @@ pub mod gpu_time {
     /// buffer's `GPUEndTime - GPUStartTime`), the number of `Queue::submit` calls, and how
     /// many of those had no timestamp at all.
     pub fn take() -> (u64, u64, u64) {
-        (
-            BUSY_NS.swap(0, Ordering::AcqRel),
-            SUBMITS.swap(0, Ordering::AcqRel),
-            UNTIMED.swap(0, Ordering::AcqRel),
-        )
+        let mut spans: Vec<(u64, u64)> = core::mem::take(&mut *SPANS.lock().unwrap_or_else(|e| e.into_inner()));
+        spans.sort_unstable();
+        let mut busy = 0u64;
+        let mut at = (0u64, 0u64);
+        for (s, e) in spans {
+            if s > at.1 {
+                busy += at.1 - at.0;
+                at = (s, e);
+            } else if e > at.1 {
+                at.1 = e;
+            }
+        }
+        busy += at.1 - at.0;
+        (busy, SUBMITS.swap(0, Ordering::AcqRel), UNTIMED.swap(0, Ordering::AcqRel))
     }
 
     /// One `Queue::submit`'s command buffers: their completion handlers fill it and the
     /// last one publishes the submit's busy time.
     pub(crate) struct SubmitTimes {
-        busy_ns: AtomicU64,
         timed: AtomicU32,
         missing: AtomicU32,
         remaining: AtomicU32,
@@ -114,7 +125,6 @@ pub mod gpu_time {
     impl SubmitTimes {
         pub(crate) fn new(command_buffers: u32) -> Arc<Self> {
             Arc::new(Self {
-                busy_ns: AtomicU64::new(0),
                 timed: AtomicU32::new(0),
                 missing: AtomicU32::new(0),
                 remaining: AtomicU32::new(command_buffers),
@@ -125,7 +135,11 @@ pub mod gpu_time {
         pub(crate) fn command_buffer_done(&self, start: f64, end: f64) {
             if start > 0.0 && end > start {
                 // Host seconds at microsecond resolution; f64 -> ns is exact enough here.
-                self.busy_ns.fetch_add(((end - start) * 1e9) as u64, Ordering::Relaxed);
+                let start_ns = (start * 1e9) as u64;
+                let end_ns = (end * 1e9) as u64;
+                if let Ok(mut spans) = SPANS.lock() {
+                    spans.push((start_ns, end_ns));
+                }
                 self.timed.fetch_add(1, Ordering::Relaxed);
             } else {
                 self.missing.fetch_add(1, Ordering::Relaxed);
@@ -133,7 +147,7 @@ pub mod gpu_time {
             if self.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
                 let timed = self.timed.load(Ordering::Relaxed);
                 let missing = self.missing.load(Ordering::Relaxed);
-                add_submit(self.busy_ns.load(Ordering::Relaxed), u64::from(timed == 0 && missing > 0));
+                add_submit(u64::from(timed == 0 && missing > 0));
             }
         }
     }
