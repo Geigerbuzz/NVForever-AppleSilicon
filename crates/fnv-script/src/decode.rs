@@ -21,6 +21,15 @@ pub mod op {
     pub const RETURN: u16 = 0x1E;
     /// Opcodes from here on are function calls.
     pub const FIRST_FUNCTION: u16 = 0x1000;
+    /// xNVSE's own `let` statement, as the GECK with xNVSE writes it
+    /// (docs/spec-notes/ext-bytecode.md §1): `01`, u16 length (counts itself), extender
+    /// expression (§3).
+    pub const LET: u16 = 0x1539;
+    /// xNVSE's `eval`: the same body as [`LET`] when it is a statement (§1); also a
+    /// function inside a base-game expression (§2).
+    pub const EVAL: u16 = 0x153A;
+    /// xNVSE's `SetFunctionValue <expr>` statement: `01`, u16 length, expression (§1).
+    pub const SET_FUNCTION_VALUE: u16 = 0x1546;
     /// NVForever's own statement for `let` (docs/spec-notes/script-compiler.md §8): the
     /// body is the extended expression as JSON. Only our compiler writes it, never into a
     /// plugin.
@@ -447,6 +456,16 @@ fn expr(c: &mut Ctx<'_>, bytes: &[u8]) -> Expr {
                     let opcode = r.u16()?;
                     let len = r.u16()?;
                     let blob = r.take(len as usize)?;
+                    // `if eval <expression>` is a call of 0x153A whose one argument is the
+                    // extender expression; keep it as an extended token so it runs and
+                    // prints as `eval <expression>` (ext-bytecode.md §1, §2).
+                    if opcode == op::EVAL && on.is_none() {
+                        if let Ok(args) = native_call_args(c, opcode, blob, 0) {
+                            if let [e] = &args[..] {
+                                return Some(Token::X { e: e.clone() });
+                            }
+                        }
+                    }
                     Token::Call { call: call(c, on, opcode, blob) }
                 }
                 _ if on.is_none() => {
@@ -494,6 +513,501 @@ fn is_number(s: &str) -> bool {
     digit
 }
 
+fn xu8(r: &mut Rd<'_>) -> Result<u8, String> {
+    r.u8().ok_or_else(|| format!("expression ends early at byte {}", r.i))
+}
+fn xu16(r: &mut Rd<'_>) -> Result<u16, String> {
+    r.u16().ok_or_else(|| format!("expression ends early at byte {}", r.i))
+}
+fn xu32(r: &mut Rd<'_>) -> Result<u32, String> {
+    r.u32().ok_or_else(|| format!("expression ends early at byte {}", r.i))
+}
+
+/// A number literal token (`B`/`I`/`L`/`Z`, upper or lower case).
+fn native_num(tok: u8, r: &mut Rd<'_>) -> Result<XExpr, String> {
+    let value = match tok {
+        b'B' | b'b' => xu8(r)? as f64,
+        b'I' | b'i' => xu16(r)? as f64,
+        b'L' | b'l' => xu32(r)? as f64,
+        _ => r.f64().ok_or_else(|| format!("expression ends early at byte {}", r.i))?,
+    };
+    Ok(XExpr::Num { value, text: if value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value}") } })
+}
+
+/// Operator tables of xNVSE's `OperatorType` (docs/spec-notes/ext-bytecode.md §3).
+fn native_binary(tok: u8) -> Option<XOp> {
+    Some(match tok {
+        0x01 => XOp::Or,
+        0x02 => XOp::And,
+        0x03 => XOp::Slice,
+        0x04 => XOp::Eq,
+        0x05 => XOp::Ne,
+        0x06 => XOp::Gt,
+        0x07 => XOp::Lt,
+        0x08 => XOp::Ge,
+        0x09 => XOp::Le,
+        0x0A => XOp::BitOr,
+        0x0B => XOp::BitAnd,
+        0x0C => XOp::Shl,
+        0x0D => XOp::Shr,
+        0x0E => XOp::Add,
+        0x0F => XOp::Sub,
+        0x10 => XOp::Mul,
+        0x11 => XOp::Div,
+        0x12 => XOp::Mod,
+        0x13 => XOp::Pow,
+        0x18 => XOp::Subscript,
+        0x24 => XOp::Pair,
+        _ => return None,
+    })
+}
+
+fn native_assign(tok: u8) -> Option<XAssign> {
+    Some(match tok {
+        0x00 => XAssign::Set,
+        0x1C => XAssign::Add,
+        0x1D => XAssign::Mul,
+        0x1E => XAssign::Div,
+        0x1F => XAssign::Pow,
+        0x20 => XAssign::Sub,
+        0x29 => XAssign::BitOr,
+        0x2A => XAssign::BitAnd,
+        0x2B => XAssign::Mod,
+        _ => return None,
+    })
+}
+
+fn native_unary(tok: u8) -> Option<XUnary> {
+    Some(match tok {
+        0x14 => XUnary::Neg,
+        0x15 => XUnary::Not,
+        0x1B => XUnary::Stringize,
+        0x21 => XUnary::Numericize,
+        0x22 => XUnary::Unbox,
+        0x25 => XUnary::Box,
+        _ => return None,
+    })
+}
+
+fn xpop(stack: &mut Vec<XExpr>, what: &str) -> Result<XExpr, String> {
+    stack.pop().ok_or_else(|| format!("{what} has no operand on the stack"))
+}
+
+/// The value a `V` token names: type byte, u16 reference (0 none), u16 variable index.
+fn native_var(typ: u8, on: u16, index: u16) -> Result<XExpr, String> {
+    let letter = match typ {
+        // 0 is float or ref in SLSD; 2 string and 3 array also live in the float slot.
+        0 | 2 | 3 | 4 => VarLetter::Float,
+        1 => VarLetter::Short,
+        _ => return Err(format!("variable type 0x{typ:02X}")),
+    };
+    Ok(XExpr::Var {
+        var: VarRef {
+            on: (on != 0).then_some(RefIndex(on)),
+            var: VarSlot::Local { index, letter },
+        },
+        form: typ == 4,
+    })
+}
+
+/// One argument of a native extender call, as the GECK/engine writes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XArg {
+    /// `FF FF`, u16 length, extender expression: an inline expression.
+    Inline,
+    /// `r` + u16 + `s`/`f` + u16: a variable of another script.
+    RemoteVar,
+    /// `r` + u16.
+    Ref,
+    /// `n` + i32.
+    Int,
+    /// `z` + f64.
+    Float,
+    /// `s`/`f` + u16.
+    Var,
+    /// `G` + u16.
+    Global,
+    /// u16 length + bytes.
+    Str,
+    /// A bare u16 code.
+    Enum,
+    /// One ASCII byte `X`/`Y`/`Z`.
+    Axis,
+}
+
+fn native_arg(c: &Ctx<'_>, kind: XArg, r: &mut Rd<'_>, depth: usize) -> Result<XExpr, String> {
+    Ok(match kind {
+        XArg::Inline => {
+            if xu16(r)? != 0xFFFF {
+                return Err("inline expression without its FF FF marker".into());
+            }
+            let len = xu16(r)? as usize;
+            if len < 2 {
+                return Err(format!("inline expression length {len}"));
+            }
+            let b = r.take(len - 2).ok_or_else(|| format!("inline expression of {len} byte(s) overruns the call"))?;
+            xexpr_native(c, b, depth + 1)?
+        }
+        XArg::RemoteVar => {
+            let _ = xu8(r)?;
+            let on = RefIndex(xu16(r)?);
+            let letter = VarLetter::from_byte(xu8(r)?).ok_or("remote variable's type letter")?;
+            let index = xu16(r)?;
+            XExpr::Var { var: VarRef { on: Some(on), var: VarSlot::Local { index, letter } }, form: false }
+        }
+        XArg::Ref => {
+            if xu8(r)? != b'r' {
+                return Err("reference without its r tag".into());
+            }
+            XExpr::Ref { r: RefIndex(xu16(r)?) }
+        }
+        XArg::Int => {
+            if xu8(r)? != b'n' {
+                return Err("integer without its n tag".into());
+            }
+            let v = r.i32().ok_or_else(|| format!("expression ends early at byte {}", r.i))?;
+            XExpr::Num { value: v as f64, text: v.to_string() }
+        }
+        XArg::Float => {
+            if xu8(r)? != b'z' {
+                return Err("float without its z tag".into());
+            }
+            let v = r.f64().ok_or_else(|| format!("expression ends early at byte {}", r.i))?;
+            XExpr::Num { value: v, text: format!("{v}") }
+        }
+        XArg::Var => {
+            let letter = VarLetter::from_byte(xu8(r)?).ok_or("variable's type letter")?;
+            let index = xu16(r)?;
+            XExpr::Var { var: VarRef { on: None, var: VarSlot::Local { index, letter } }, form: false }
+        }
+        XArg::Global => {
+            if xu8(r)? != b'G' {
+                return Err("global without its G tag".into());
+            }
+            let global = RefIndex(xu16(r)?);
+            XExpr::Var { var: VarRef { on: None, var: VarSlot::Global { global } }, form: false }
+        }
+        XArg::Str => {
+            let n = xu16(r)? as usize;
+            let s = r.take(n).ok_or_else(|| format!("string of {n} byte(s) overruns the call"))?;
+            XExpr::Str { s: fnv_util::text::decode(s) }
+        }
+        XArg::Enum => XExpr::Enum { code: xu16(r)? },
+        XArg::Axis => match xu8(r)? {
+            c @ (b'X' | b'Y' | b'Z') => XExpr::Axis { c: c as char },
+            b => return Err(format!("axis byte 0x{b:02X}")),
+        },
+    })
+}
+
+/// Parameters of a call whose parse is the engine's (u16 count, then tagged values and
+/// inline expressions).
+fn native_default_args(c: &Ctx<'_>, opcode: u16, blob: &[u8], depth: usize) -> Option<Vec<XExpr>> {
+    let mut r = Rd::new(blob);
+    let count = r.u16()? as usize;
+    let mut out = Vec::new();
+    let mut failed = HashSet::new();
+    native_default_args_from(c, opcode, &mut r, 0, count, &mut out, &mut failed, depth).then_some(out)
+}
+
+fn native_default_args_from(
+    c: &Ctx<'_>,
+    opcode: u16,
+    r: &mut Rd<'_>,
+    k: usize,
+    count: usize,
+    out: &mut Vec<XExpr>,
+    failed: &mut HashSet<(usize, usize)>,
+    depth: usize,
+) -> bool {
+    if failed.contains(&(r.i, k)) {
+        return false;
+    }
+    if k == count {
+        return r.left() == 0;
+    }
+    let enc = c.table.param_enc(opcode, k);
+    let mut kinds = vec![XArg::Inline];
+    match enc {
+        ParamEnc::String => kinds.push(XArg::Str),
+        ParamEnc::Axis => kinds.push(XArg::Axis),
+        ParamEnc::Enum(_) => kinds.push(XArg::Enum),
+        ParamEnc::Value => kinds.extend([
+            XArg::RemoteVar,
+            XArg::Ref,
+            XArg::Int,
+            XArg::Float,
+            XArg::Var,
+            XArg::Global,
+            XArg::Str,
+            XArg::Enum,
+            XArg::Axis,
+        ]),
+    }
+    let at = r.i;
+    for kind in kinds {
+        let save = (r.i, out.len());
+        if kind == XArg::RemoteVar
+            && !(r.peek() == Some(b'r') && matches!(r.peek_at(3), Some(b's' | b'f')))
+        {
+            continue;
+        }
+        if let Ok(a) = native_arg(c, kind, r, depth) {
+            out.push(a);
+            if native_default_args_from(c, opcode, r, k + 1, count, out, failed, depth) {
+                return true;
+            }
+        }
+        r.i = save.0;
+        out.truncate(save.1);
+    }
+    failed.insert((at, k));
+    false
+}
+
+/// Parameters of a call whose parse is xNVSE's (`Cmd_Expression_Parse`): u8 count, then
+/// each argument is u16 length (counts itself) + extender expression.
+fn native_expr_args(c: &Ctx<'_>, blob: &[u8], depth: usize) -> Option<Vec<XExpr>> {
+    let mut r = Rd::new(blob);
+    let count = r.u8()? as usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let n = r.u16()? as usize;
+        if n < 2 {
+            return None;
+        }
+        let b = r.take(n - 2)?;
+        out.push(xexpr_native(c, b, depth + 1).ok()?);
+    }
+    (r.left() == 0).then_some(out)
+}
+
+/// `Call <udf> args…` in an extender expression: `01`, u16 name-expression length, the
+/// name, u8 argument count, then each argument as u16 length + expression.
+fn native_udf_args(c: &Ctx<'_>, blob: &[u8], depth: usize) -> Option<Vec<XExpr>> {
+    let mut r = Rd::new(blob);
+    if r.u8()? != 1 {
+        return None;
+    }
+    let n = r.u16()? as usize;
+    if n < 2 {
+        return None;
+    }
+    let name = xexpr_native(c, r.take(n - 2)?, depth + 1).ok()?;
+    let count = r.u8()? as usize;
+    let mut out = Vec::with_capacity(count + 1);
+    out.push(name);
+    for _ in 0..count {
+        let n = r.u16()? as usize;
+        if n < 2 {
+            return None;
+        }
+        out.push(xexpr_native(c, r.take(n - 2)?, depth + 1).ok()?);
+    }
+    (r.left() == 0).then_some(out)
+}
+
+fn native_call_args(c: &Ctx<'_>, opcode: u16, blob: &[u8], depth: usize) -> Result<Vec<XExpr>, String> {
+    if blob.is_empty() {
+        return Ok(Vec::new());
+    }
+    if opcode == 0x1545 {
+        if let Some(a) = native_udf_args(c, blob, depth) {
+            return Ok(a);
+        }
+    }
+    // A command the engine parses, but that was compiled as an NVSE expression: the
+    // negative count marks it, then xNVSE's own u8 count and argument list follow.
+    if blob.len() >= 2 && blob[0] == 0xFF && blob[1] == 0xFF {
+        if let Some(a) = native_expr_args(c, &blob[2..], depth) {
+            return Ok(a);
+        }
+    }
+    if let Some(a) = native_default_args(c, opcode, blob, depth) {
+        return Ok(a);
+    }
+    if let Some(a) = native_expr_args(c, blob, depth) {
+        return Ok(a);
+    }
+    Err(format!("call 0x{opcode:04X}: parameter block of {} byte(s) does not read ({})", blob.len(), fnv_util::sha256::to_hex(blob)))
+}
+
+/// The name of an xNVSE statement function whose opcode our catalogue does not carry,
+/// so the VM dispatches it by name as our own compiler does.
+fn native_func(opcode: u16) -> FuncId {
+    match opcode {
+        0x153A => FuncId::Name("Eval".into()),
+        0x1541 => FuncId::Name("Print".into()),
+        0x1545 => FuncId::Name("Call".into()),
+        0x1546 => FuncId::Name("SetFunctionValue".into()),
+        _ => FuncId::Opcode(opcode),
+    }
+}
+
+/// The parameters of a native lambda's embedded `Begin Function` block: `01` version,
+/// `01` argument count, then per argument u16 variable index and a type byte (§4).
+fn native_lambda_params(bytes: &[u8]) -> Vec<VarRef> {
+    for f in split(bytes) {
+        if f.opcode != op::BEGIN {
+            continue;
+        }
+        let mut r = Rd::new(f.body);
+        let (Some(_event), Some(_len)) = (r.u16(), r.u32()) else { return Vec::new() };
+        if r.u8() != Some(1) {
+            return Vec::new();
+        }
+        let Some(count) = r.u8() else { return Vec::new() };
+        let mut out = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let (Some(index), Some(typ)) = (r.u16(), r.u8()) else { return Vec::new() };
+            let letter = if typ == 1 { VarLetter::Short } else { VarLetter::Float };
+            out.push(VarRef { on: None, var: VarSlot::Local { index, letter } });
+        }
+        return out;
+    }
+    Vec::new()
+}
+
+/// A lambda token: u32 length, then a complete compiled script (§4). Its statements are
+/// decoded like any script; `{params} => expr` bodies are the one `SetFunctionValue` call
+/// our own [`XExpr::Lambda::value`] stands for.
+fn native_lambda(c: &Ctx<'_>, bytes: &[u8]) -> Result<XExpr, String> {
+    let d = decode(bytes, c.table);
+    let block = d
+        .program
+        .blocks
+        .iter()
+        .find(|b| b.event == 0x0D || b.event == FUNCTION_BLOCK)
+        .ok_or("lambda has no Begin Function block")?;
+    let (body, value) = match &block.body[..] {
+        [Stmt::Eval { expr: XExpr::Call { call } }]
+            if matches!(&call.func, FuncId::Name(n) if n.eq_ignore_ascii_case("setfunctionvalue"))
+                && call.args.len() == 1
+                && call.on.is_none() =>
+        {
+            (Vec::new(), Some(Box::new(call.args[0].clone())))
+        }
+        _ => (block.body.clone(), None),
+    };
+    let hash = fnv_util::sha256::hex(bytes);
+    let index = u32::from_str_radix(&hash[..8], 16).unwrap_or(0);
+    Ok(XExpr::Lambda { params: native_lambda_params(bytes), body, value, index })
+}
+
+/// A native extender expression (§3): a postfix (RPN) stream of tokens and one-byte
+/// operators, evaluated here into the same [`XExpr`] tree our compiler writes.
+fn xexpr_native(c: &Ctx<'_>, bytes: &[u8], depth: usize) -> Result<XExpr, String> {
+    if depth > 64 {
+        return Err("expressions nest too deeply".into());
+    }
+    let mut r = Rd::new(bytes);
+    let mut stack: Vec<XExpr> = Vec::new();
+    while r.left() > 0 {
+        let at = r.i;
+        let tok = xu8(&mut r)?;
+        match tok {
+            b'B' | b'b' | b'I' | b'i' | b'L' | b'l' | b'Z' | b'z' => {
+                stack.push(native_num(tok, &mut r)?);
+            }
+            b'S' => {
+                let n = xu16(&mut r)? as usize;
+                let s = r.take(n).ok_or_else(|| format!("string of {n} byte(s) overruns the expression"))?;
+                stack.push(XExpr::Str { s: fnv_util::text::decode(s) });
+            }
+            b'R' => stack.push(XExpr::Ref { r: RefIndex(xu16(&mut r)?) }),
+            b'G' => {
+                let global = RefIndex(xu16(&mut r)?);
+                stack.push(XExpr::Var { var: VarRef { on: None, var: VarSlot::Global { global } }, form: false });
+            }
+            b'V' => {
+                let typ = xu8(&mut r)?;
+                let on = xu16(&mut r)?;
+                let index = xu16(&mut r)?;
+                stack.push(native_var(typ, on, index)?);
+            }
+            b'X' | b'x' => {
+                let on_idx = xu16(&mut r)?;
+                let opcode = xu16(&mut r)?;
+                let len = xu16(&mut r)? as usize;
+                if len < 2 {
+                    return Err(format!("call 0x{opcode:04X} has argument length {len}"));
+                }
+                let blob = r.take(len - 2).ok_or_else(|| format!("call 0x{opcode:04X} overruns the expression"))?;
+                let args = native_call_args(c, opcode, blob, depth)?;
+                let on = if tok == b'x' {
+                    Some(Box::new(xpop(&mut stack, "a call on a stack reference")?))
+                } else if on_idx != 0 {
+                    Some(Box::new(XExpr::Ref { r: RefIndex(on_idx) }))
+                } else {
+                    None
+                };
+                stack.push(XExpr::Call { call: XCall { on, func: native_func(opcode), args } });
+            }
+            b'F' => {
+                let n = xu32(&mut r)? as usize;
+                let b = r.take(n).ok_or_else(|| format!("lambda of {n} byte(s) overruns the expression"))?;
+                stack.push(native_lambda(c, b)?);
+            }
+            b'K' => return Err(format!("optional empty token at byte {at}")),
+            // The dot after a call on a stack reference is a marker, not a value: the
+            // call already took that reference as `on`.
+            0x28 => {
+                if stack.is_empty() {
+                    return Err(format!("dot at byte {at} has no value before it"));
+                }
+            }
+            // `-> key`: the right operand is the key's text.
+            0x23 => {
+                let rhs = xpop(&mut stack, "->")?;
+                let lhs = xpop(&mut stack, "->")?;
+                match rhs {
+                    XExpr::Str { s } => stack.push(XExpr::Member { l: Box::new(lhs), key: s }),
+                    other => return Err(format!("-> with a non-string key ({other:?})")),
+                }
+            }
+            0x1A => return Err(format!("`<-` at byte {at} outside a foreach head")),
+            0x16 | 0x17 | 0x19 | 0x26 | 0x27 => {
+                return Err(format!("bracket token 0x{tok:02X} at byte {at}"))
+            }
+            0x2C => return Err(format!("bitwise not at byte {at}")),
+            _ => {
+                if let Some(op) = native_assign(tok) {
+                    let value = xpop(&mut stack, "an assignment")?;
+                    let target = xpop(&mut stack, "an assignment")?;
+                    stack.push(XExpr::Assign { op, target: Box::new(target), value: Box::new(value) });
+                } else if let Some(op) = native_binary(tok) {
+                    let right = xpop(&mut stack, "a binary operator")?;
+                    let left = xpop(&mut stack, "a binary operator")?;
+                    stack.push(XExpr::Binary { op, l: Box::new(left), r: Box::new(right) });
+                } else if let Some(op) = native_unary(tok) {
+                    let e = xpop(&mut stack, "a unary operator")?;
+                    stack.push(XExpr::Unary { op, e: Box::new(e) });
+                } else {
+                    return Err(format!("unknown token 0x{tok:02X} at byte {at}"));
+                }
+            }
+        }
+    }
+    if stack.len() != 1 {
+        return Err(format!("expression leaves {} value(s)", stack.len()));
+    }
+    stack.pop().ok_or_else(|| "empty expression".into())
+}
+
+/// A native statement body: `01`, u16 length (counts itself), extender expression.
+fn native_statement(c: &Ctx<'_>, body: &[u8]) -> Result<XExpr, String> {
+    let mut r = Rd::new(body);
+    if xu8(&mut r)? != 1 {
+        return Err("body does not start with 01".into());
+    }
+    let len = xu16(&mut r)? as usize;
+    if len < 2 || body.len() != len + 1 {
+        return Err(format!("framing length {len} does not match a {} byte body", body.len()));
+    }
+    let e = r.take(len - 2).ok_or_else(|| format!("expression of {len} byte(s) overruns the body"))?;
+    xexpr_native(c, e, 0)
+}
+
 /// `Set` target: `s`/`f` + u16, `G` + u16, or `r` + u16 + `s`/`f` + u16.
 fn set_target(r: &mut Rd<'_>) -> Option<VarRef> {
     let mut on = None;
@@ -515,6 +1029,29 @@ fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
         c.issue("raw_statement", format!("0x{:04X}: {why}", f.opcode));
         Piece::Stmt(Stmt::Raw { opcode: f.opcode, body: f.body.to_vec() })
     };
+    // xNVSE's own `let` and `eval` statements share a body (ext-bytecode.md §1) and lie
+    // above FIRST_FUNCTION, so they are not calls.
+    if f.opcode == op::LET {
+        if f.on.is_some() {
+            return raw(c, "reference prefix before let");
+        }
+        return match native_statement(c, f.body) {
+            Ok(expr) => Piece::Stmt(Stmt::Let { expr }),
+            Err(why) => raw(c, &format!("native let: {why}")),
+        };
+    }
+    if f.opcode == op::EVAL && f.on.is_none() {
+        if let Ok(expr) = native_statement(c, f.body) {
+            return Piece::Stmt(Stmt::Eval { expr });
+        }
+        // Not the framed statement form: keep reading it as the `eval` function call.
+    }
+    if f.opcode == op::SET_FUNCTION_VALUE && f.on.is_none() {
+        if let Ok(arg) = native_statement(c, f.body) {
+            let call = XCall { on: None, func: FuncId::Name("SetFunctionValue".into()), args: vec![arg] };
+            return Piece::Stmt(Stmt::Eval { expr: XExpr::Call { call } });
+        }
+    }
     if f.opcode >= op::FIRST_FUNCTION && f.opcode != 0xFFFF {
         return Piece::Stmt(Stmt::Call { call: call(c, f.on, f.opcode, f.body) });
     }

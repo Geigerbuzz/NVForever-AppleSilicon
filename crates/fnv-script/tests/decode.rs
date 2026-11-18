@@ -356,6 +356,124 @@ fn unknown_opcode_decodes_with_tagged_values() {
     assert_eq!(text(&t, &u, &d), ["#0x127c 1"]);
 }
 
+fn xvar(typ: u8, on: u16, index: u16) -> Vec<u8> {
+    [vec![b'V', typ], le16(on), le16(index)].concat()
+}
+fn xbyte(v: u8) -> Vec<u8> {
+    vec![b'B', v]
+}
+/// A call token inside an extender expression: `X`, u16 ref, u16 opcode, u16 args
+/// length (counts itself), parameters.
+fn xcall_native(op: u16, on: u16, blob: &[u8]) -> Vec<u8> {
+    [vec![b'X'], le16(on), le16(op), le16((blob.len() + 2) as u16), blob.to_vec()].concat()
+}
+/// A native `let` statement: `01`, u16 length (counts itself), expression.
+fn xlet(expr: &[u8]) -> Vec<u8> {
+    st(0x1539, &[vec![1], le16((expr.len() + 2) as u16), expr.to_vec()].concat())
+}
+fn xeval(expr: &[u8]) -> Vec<u8> {
+    st(0x153A, &[vec![1], le16((expr.len() + 2) as u16), expr.to_vec()].concat())
+}
+
+#[test]
+fn native_let_and_eval_statements() {
+    let t = table();
+    let local = |i| XExpr::Var {
+        var: VarRef { on: None, var: VarSlot::Local { index: i, letter: VarLetter::Short } },
+        form: false,
+    };
+    let d = run(&t, &xlet(&[xvar(1, 0, 5), xbyte(1), vec![0x00]].concat()));
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    assert_eq!(
+        d.program.top[0],
+        Stmt::Let {
+            expr: XExpr::Assign {
+                op: XAssign::Set,
+                target: Box::new(local(5)),
+                value: Box::new(XExpr::Num { value: 1.0, text: "1".into() }),
+            }
+        }
+    );
+
+    // The let macro's `+=` is a compound assignment.
+    let d = run(&t, &xlet(&[xvar(1, 0, 5), xbyte(2), vec![0x1C]].concat()));
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    let Stmt::Let { expr: XExpr::Assign { op: XAssign::Add, .. } } = &d.program.top[0] else { panic!("not a let +=: {:?}", d.program.top[0]) };
+
+    // A call with a base-game string parameter.
+    let call = xcall_native(0x15E0, 0, &params(1, &string("abc")));
+    let d = run(&t, &xlet(&[xvar(2, 0, 7), call, vec![0x00]].concat()));
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    let Stmt::Let { expr: XExpr::Assign { value, .. } } = &d.program.top[0] else { panic!("not a let") };
+    let XExpr::Call { call } = value.as_ref() else { panic!("not a call: {value:?}") };
+    assert_eq!(call.args, [XExpr::Str { s: "abc".into() }]);
+
+    // An inline expression (`FF FF`, length, expression) in a call's arguments.
+    let inner = [xbyte(1), xbyte(2), vec![0x0E]].concat();
+    let blob = [le16(1), vec![0xFF, 0xFF], le16((inner.len() + 2) as u16), inner].concat();
+    let call = xcall_native(0x1621, 0, &blob);
+    let d = run(&t, &xlet(&[xvar(1, 0, 5), call, vec![0x00]].concat()));
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    let Stmt::Let { expr: XExpr::Assign { value, .. } } = &d.program.top[0] else { panic!("not a let") };
+    let XExpr::Call { call } = value.as_ref() else { panic!("not a call: {value:?}") };
+    assert!(matches!(&call.args[0], XExpr::Binary { op: XOp::Add, .. }));
+
+    // `r` + u16 + `s` + u16 is one remote variable, as in a base-game call.
+    let call = xcall_native(0x1453, 0, &params(1, &[tag(b'r', 1), tag(b's', 2)].concat()));
+    let d = run(&t, &xlet(&[xvar(1, 0, 5), call, vec![0x00]].concat()));
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    let Stmt::Let { expr: XExpr::Assign { value, .. } } = &d.program.top[0] else { panic!("not a let") };
+    let XExpr::Call { call } = value.as_ref() else { panic!("not a call: {value:?}") };
+    assert_eq!(
+        call.args[0],
+        XExpr::Var {
+            var: VarRef {
+                on: Some(RefIndex(1)),
+                var: VarSlot::Local { index: 2, letter: VarLetter::Short },
+            },
+            form: false,
+        }
+    );
+
+    // `if eval <expression>`: the base-game If condition holds a 0x153A call whose one
+    // argument is the extender expression.
+    let inner = xcall_native(0x15E0, 0, &params(1, &string("abc")));
+    let blob = [vec![1], le16((inner.len() + 2) as u16), inner].concat();
+    let d = run(&t, &if_(0, &ex(&[xcall(0x153A, &blob)])));
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    let Stmt::If { arms, .. } = &d.program.top[0] else { panic!("not an if") };
+    assert!(matches!(&arms[0].cond.0[..], [Token::X { .. }]));
+
+    // The same framing is an `eval` statement.
+    let d = run(&t, &xeval(&[xcall_native(0x15E0, 0, &params(1, &string("abc")))].concat()));
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    assert!(matches!(&d.program.top[0], Stmt::Eval { expr: XExpr::Call { .. } }));
+
+    // A lambda token: u32 length, then a script with a Begin Function (event 0x0D).
+    let script = [
+        st(0x1D, &[]),
+        block(0x0D, &[1, 1, 5, 0, 1, 0], &[st(0x1E, &[])]),
+    ]
+    .concat();
+    let f = [vec![b'F'], (script.len() as u32).to_le_bytes().to_vec(), script].concat();
+    let d = run(&t, &xlet(&[xvar(4, 0, 1), f, vec![0x00]].concat()));
+    assert_eq!(d.report.raw_total(), 0, "{:?}", d.report.issues);
+    let Stmt::Let { expr: XExpr::Assign { value, .. } } = &d.program.top[0] else { panic!("not a let") };
+    let XExpr::Lambda { params, body, value: None, .. } = value.as_ref() else { panic!("not a lambda: {value:?}") };
+    assert_eq!(
+        params,
+        &[VarRef { on: None, var: VarSlot::Local { index: 5, letter: VarLetter::Short } }]
+    );
+    assert!(matches!(&body[..], [Stmt::Return]));
+
+    // A body whose length does not match stays raw and says why.
+    let bad = st(0x1539, &[vec![1], le16(99), xvar(1, 0, 5)].concat());
+    let d = run(&t, &bad);
+    assert_eq!(d.report.raw_statements, 1);
+    assert!(matches!(&d.program.top[0], Stmt::Raw { opcode: 0x1539, .. }));
+    assert!(d.report.issues.iter().any(|i| i.kind == "raw_statement" && i.detail.contains("native let")));
+}
+
 #[test]
 fn canonical_atoms() {
     assert_eq!(number(19.5), "19.5");

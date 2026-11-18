@@ -94,6 +94,28 @@ What the order shows:
 - `while 5 > (iCount += 1)` → `B5 V B1 1c 06` [observed: case 08].
 - `Entry["value"]` → `V S 18` [observed: case 10].
 
+Tokens the editor cases above did not show, read from shipped plugin bytecode (the same
+154-plugin list, 2026-11-18):
+
+- `0x47 G` global variable: u16 index into the script's reference list, as a global in a
+  base-game expression [observed].
+- Number literals besides `B`: `I`/`i` u16, `L`/`l` u32, `Z`/`z` f64 [observed; the
+  writer's `B`/`I`/`L`/`Z` choice is xNVSE 6.4.9 `ScriptTokens.cpp`].
+- The rest of xNVSE's `OperatorType` bytes: `03` `:`, `04` `==`, `05` `!=`, `08` `>=`,
+  `09` `<=`, `0a` `|`, `0b` `&`, `0c` `<<`, `0d` `>>`, `0f` `-`, `10` `*`, `11` `/`, `12`
+  `%`, `13` `^`, `22` unary `*`, `23` `->`, `24` `::`, `25` unary `&`, `29` `|=`, `2a`
+  `&=`, `2b` `%=` [observed; names from that enum]. `28` `.` is a marker after a call
+  whose calling reference came from the stack, not a value [observed].
+- A call's parameter block is the engine's: u16 count, then tagged values (`r`, `n`, `z`,
+  `s`/`f`, `G`, a bare u16, a u16-length string, `X`/`Y`/`Z`) or `FF FF`, u16 length,
+  expression for a parenthesised argument [observed]. A command compiled through xNVSE's
+  expression parser instead has a u8 count and a u16 length + expression per argument;
+  `FF FF` before that u8 count marks that form on a command the engine would otherwise
+  parse itself [observed].
+- `Call <udf>` (0x1545) inside an expression: `01`, u16 length + callee expression, u8
+  argument count, then u16 length + expression per argument [observed].
+- A lambda's embedded script is a `Begin` with event 0x0D [observed].
+
 ## 4. Lambdas and user functions
 
 - `Begin Function {…}` is event code **0x000D** [observed: cases 15, 17, and inside the
