@@ -444,8 +444,13 @@ pub fn extract_lights(
     mut all_lights_found: Local<EntityHashSet>,
     mut rect_light_missing_luts_warning_emitted: Local<bool>,
     system_change_tick: SystemChangeTick,
+    // NVForever held shadow maps: a held cascade's map is not drawn, so its visible list does
+    // not need extracting again either; read the main-world resource directly (the extracted
+    // render-world copy is written by another system, with no ordering here).
+    hold_directional: Extract<Option<Res<HoldDirectionalShadowMaps>>>,
 ) {
     let mapper = &visibility_extraction_system_param.mapper;
+    let hold_directional = hold_directional.as_deref().copied().unwrap_or_default();
 
     // NOTE: These shadow map resources are extracted here as they are used here too so this avoids
     // races between scheduling of ExtractResourceSystems and this system.
@@ -819,6 +824,14 @@ pub fn extract_lights(
                         .subviews
                         .entry(retained_view_entity)
                         .or_insert_with(|| (system_change_tick.this_run(), Default::default()));
+
+                    // NVForever held shadow maps: no pass is drawn for a held cascade and
+                    // nothing is prepared for it (`per_view_shadow_pass`,
+                    // `gather_shadow_cascades_for_view`), so leave the list the frame that
+                    // drew its map extracted; it is the list that map was drawn with.
+                    if hold_directional.holds(subview_index as usize) {
+                        continue;
+                    }
 
                     // Extract the visible CPU culled entities to the list.
                     let extracted_entities = &mut existing_extracted_shadow_map_visible_entities

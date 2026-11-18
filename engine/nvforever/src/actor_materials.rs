@@ -169,7 +169,16 @@ impl Posing<'_, '_> {
                 continue;
             };
             slot.posed_on = Some(handle.id());
-            self.commands.entity(slot.entity).insert(MeshMaterial3d(handle));
+            // [NVForever no redundant material inserts] The write above already emits an
+            // `AssetEvent::Modified`, which bevy_pbr's
+            // `mark_meshes_as_changed_if_their_materials_changed` turns into the mesh's
+            // change (`AssetChanged<MeshMaterial3d<M>>`), so re-inserting the same handle
+            // adds nothing. Keep the insert when the shape wears another handle (a contract
+            // copy) or a cloak/fade copy: installing the plain source is what tells
+            // `stealth_field::sync` to re-derive that copy from the new values.
+            if drawing.is_some() || current.0.id() != handle.id() {
+                self.commands.entity(slot.entity).insert(MeshMaterial3d(handle));
+            }
         }
         if gone {
             // A part or weapon was taken away.

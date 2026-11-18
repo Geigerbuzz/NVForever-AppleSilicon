@@ -1,15 +1,16 @@
 use crate::{
-    render_resource::AsBindGroupError, ExtractSchedule, MainWorld, Render, RenderApp,
+    render_resource::AsBindGroupError, Extract, ExtractSchedule, MainWorld, Render, RenderApp,
     RenderStartup, RenderSystems, Res,
 };
 use bevy_app::{App, Plugin, SubApp};
 use bevy_asset::RenderAssetUsages;
 use bevy_asset::{Asset, AssetEvent, AssetId, Assets, UntypedAssetId};
 use bevy_ecs::{
-    prelude::{Commands, IntoScheduleConfigs, Local, MessageReader, ResMut, Resource},
+    message::MessageCursor,
+    prelude::{Commands, IntoScheduleConfigs, Local, Messages, ResMut, Resource},
     schedule::{ScheduleConfigs, SystemSet},
-    system::{ScheduleSystem, StaticSystemParam, SystemParam, SystemParamItem, SystemState},
-    world::{FromWorld, Mut},
+    system::{ScheduleSystem, StaticSystemParam, SystemParam, SystemParamItem},
+    world::Mut,
 };
 use bevy_log::{debug, error};
 use bevy_platform::collections::{HashMap, HashSet};
@@ -116,9 +117,7 @@ impl<A: ErasedRenderAsset, AFTER: ErasedRenderAssetDependency + 'static> Default
 impl<A: ErasedRenderAsset, AFTER: ErasedRenderAssetDependency + 'static> Plugin
     for ErasedRenderAssetPlugin<A, AFTER>
 {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<CachedExtractErasedRenderAssetSystemState<A>>();
-    }
+    fn build(&self, _app: &mut App) {}
 
     fn finish(&self, app: &mut App) {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
@@ -127,13 +126,22 @@ impl<A: ErasedRenderAsset, AFTER: ErasedRenderAssetDependency + 'static> Plugin
                 .init_resource::<ErasedRenderAssets<A::ErasedAsset>>()
                 .allow_ambiguous_resource::<ErasedRenderAssets<A::ErasedAsset>>()
                 .init_resource::<PrepareNextFrameAssets<A>>()
+                .init_resource::<PendingErasedRenderAssetGpuDataTakes<A>>()
                 .add_systems(
                     RenderStartup,
                     collect_erased_render_assets_to_reextract::<A>,
                 )
                 .add_systems(
                     ExtractSchedule,
-                    extract_erased_render_asset::<A>.in_set(AssetExtractionSystems),
+                    (
+                        // NVForever read-only asset extraction: see
+                        // `PendingErasedRenderAssetGpuDataTakes`.
+                        extract_erased_render_asset::<A>.in_set(AssetExtractionSystems),
+                        take_erased_render_asset_gpu_data::<A>
+                            .in_set(AssetExtractionSystems)
+                            .after(extract_erased_render_asset::<A>)
+                            .run_if(has_pending_erased_render_asset_gpu_data_takes::<A>),
+                    ),
                 );
             AFTER::register_system(
                 render_app,
@@ -228,20 +236,31 @@ impl<ERA> ErasedRenderAssets<ERA> {
     }
 }
 
+/// Asset IDs whose GPU data must still be *moved* out of the main world after the
+/// read-only extraction pass has recorded them.
+///
+/// [NVForever read-only asset extraction] Upstream's `extract_erased_render_asset` takes
+/// `ResMut<MainWorld>` (to `remove` an asset with `RenderAssetUsages::RENDER_WORLD` usage),
+/// and every such system is a write barrier against every `Extract<…>` system in
+/// `ExtractSchedule`. Reading the events and cloning main-world-usage assets needs only
+/// `Extract<(Res<Messages<…>>, Res<Assets<…>>)>`, so it no longer serialises the schedule.
+/// Assets that must be moved are noted here, and `take_erased_render_asset_gpu_data` — the
+/// only writer left, skipped on frames where nothing is pending — performs the move.
 #[derive(Resource)]
-struct CachedExtractErasedRenderAssetSystemState<A: ErasedRenderAsset> {
-    state: SystemState<(
-        MessageReader<'static, 'static, AssetEvent<A::SourceAsset>>,
-        ResMut<'static, Assets<A::SourceAsset>>,
-    )>,
+pub(crate) struct PendingErasedRenderAssetGpuDataTakes<A: ErasedRenderAsset> {
+    ids: Vec<AssetId<A::SourceAsset>>,
 }
 
-impl<A: ErasedRenderAsset> FromWorld for CachedExtractErasedRenderAssetSystemState<A> {
-    fn from_world(world: &mut bevy_ecs::world::World) -> Self {
-        Self {
-            state: SystemState::new(world),
-        }
+impl<A: ErasedRenderAsset> Default for PendingErasedRenderAssetGpuDataTakes<A> {
+    fn default() -> Self {
+        Self { ids: Vec::new() }
     }
+}
+
+fn has_pending_erased_render_asset_gpu_data_takes<A: ErasedRenderAsset>(
+    pending: Res<PendingErasedRenderAssetGpuDataTakes<A>>,
+) -> bool {
+    !pending.ids.is_empty()
 }
 
 /// Resource inserted during [`RenderStartup`] containing asset IDs that need
@@ -277,11 +296,22 @@ fn collect_erased_render_assets_to_reextract<A: ErasedRenderAsset>(
 
 /// Extracts all created or modified assets of the corresponding [`ErasedRenderAsset::SourceAsset`] type
 /// into the "render world", including any assets invalidated by device recovery.
+///
+/// [NVForever read-only asset extraction] Takes only read access to the main world, so this
+/// system runs concurrently with every `Extract<…>` system. Assets whose usage is exactly
+/// [`RenderAssetUsages::RENDER_WORLD`] cannot be cloned; their IDs are queued in
+/// [`PendingErasedRenderAssetGpuDataTakes`] and moved by
+/// [`take_erased_render_asset_gpu_data`].
 pub(crate) fn extract_erased_render_asset<A: ErasedRenderAsset>(
     mut to_reextract: Option<ResMut<ErasedRenderAssetsToReExtract<A>>>,
     mut extracted_assets: ResMut<ExtractedAssets<A>>,
-    mut main_world: ResMut<MainWorld>,
+    mut pending_gpu_data_takes: ResMut<PendingErasedRenderAssetGpuDataTakes<A>>,
+    mut events_cursor: Local<MessageCursor<AssetEvent<A::SourceAsset>>>,
     mut needs_extracting: Local<HashSet<AssetId<A::SourceAsset>>>,
+    main_world: Extract<(
+        Res<Messages<AssetEvent<A::SourceAsset>>>,
+        Res<Assets<A::SourceAsset>>,
+    )>,
 ) {
     extracted_assets.extracted.clear();
     extracted_assets.removed.clear();
@@ -294,62 +324,75 @@ pub(crate) fn extract_erased_render_asset<A: ErasedRenderAsset>(
         .map(|r| core::mem::take(&mut r.ids))
         .filter(|ids| !ids.is_empty());
 
-    main_world.resource_scope(
-        |world, mut cached_state: Mut<CachedExtractErasedRenderAssetSystemState<A>>| {
-            let (mut events, mut assets) = cached_state.state.get_mut(world).unwrap();
+    let (events, assets) = &*main_world;
 
-            if let Some(reextract_ids) = reextract_ids {
-                needs_extracting.extend(reextract_ids);
+    if let Some(reextract_ids) = reextract_ids {
+        needs_extracting.extend(reextract_ids);
+    }
+
+    for event in events_cursor.read(events) {
+        #[expect(
+            clippy::match_same_arms,
+            reason = "LoadedWithDependencies is marked as a TODO, so it's likely this will no longer lint soon."
+        )]
+        match event {
+            AssetEvent::Added { id } => {
+                needs_extracting.insert(*id);
             }
+            AssetEvent::Modified { id } => {
+                needs_extracting.insert(*id);
+                extracted_assets.modified.insert(*id);
+            }
+            AssetEvent::Removed { .. } => {
+                // We don't care that the asset was removed from Assets<T> in the main world.
+                // An asset is only removed from ErasedRenderAssets<T> when its last handle is dropped (AssetEvent::Unused).
+            }
+            AssetEvent::Unused { id } => {
+                needs_extracting.remove(id);
+                extracted_assets.modified.remove(id);
+                extracted_assets.removed.insert(*id);
+            }
+            AssetEvent::LoadedWithDependencies { .. } => {
+                // TODO: handle this
+            }
+        }
+    }
 
-            for event in events.read() {
-                #[expect(
-                    clippy::match_same_arms,
-                    reason = "LoadedWithDependencies is marked as a TODO, so it's likely this will no longer lint soon."
-                )]
-                match event {
-                    AssetEvent::Added { id } => {
-                        needs_extracting.insert(*id);
-                    }
-                    AssetEvent::Modified { id } => {
-                        needs_extracting.insert(*id);
-                        extracted_assets.modified.insert(*id);
-                    }
-                    AssetEvent::Removed { .. } => {
-                        // We don't care that the asset was removed from Assets<T> in the main world.
-                        // An asset is only removed from ErasedRenderAssets<T> when its last handle is dropped (AssetEvent::Unused).
-                    }
-                    AssetEvent::Unused { id } => {
-                        needs_extracting.remove(id);
-                        extracted_assets.modified.remove(id);
-                        extracted_assets.removed.insert(*id);
-                    }
-                    AssetEvent::LoadedWithDependencies { .. } => {
-                        // TODO: handle this
-                    }
+    for id in needs_extracting.drain() {
+        if let Some(asset) = assets.get(id) {
+            let asset_usage = A::asset_usage(asset);
+            if asset_usage.contains(RenderAssetUsages::RENDER_WORLD) {
+                if asset_usage == RenderAssetUsages::RENDER_WORLD {
+                    pending_gpu_data_takes.ids.push(id);
+                } else {
+                    extracted_assets.extracted.push((id, asset.clone()));
+                    extracted_assets.added.insert(id);
                 }
             }
+        }
+    }
+}
 
-            for id in needs_extracting.drain() {
-                if let Some(asset) = assets.get(id) {
-                    let asset_usage = A::asset_usage(asset);
-                    if asset_usage.contains(RenderAssetUsages::RENDER_WORLD) {
-                        if asset_usage == RenderAssetUsages::RENDER_WORLD {
-                            if let Some(asset) = assets.remove(id) {
-                                extracted_assets.extracted.push((id, asset));
-                                extracted_assets.added.insert(id);
-                            }
-                        } else {
-                            extracted_assets.extracted.push((id, asset.clone()));
-                            extracted_assets.added.insert(id);
-                        }
-                    }
-                }
+/// Moves the [`RenderAssetUsages::RENDER_WORLD`]-only assets that
+/// [`extract_erased_render_asset`] recorded out of the main world.
+///
+/// [NVForever read-only asset extraction] This is the only exclusive main-world access this
+/// plugin needs. It is skipped (and so is no barrier at all) on frames where no such asset
+/// was added or modified, which is every settled frame.
+fn take_erased_render_asset_gpu_data<A: ErasedRenderAsset>(
+    mut extracted_assets: ResMut<ExtractedAssets<A>>,
+    mut pending_gpu_data_takes: ResMut<PendingErasedRenderAssetGpuDataTakes<A>>,
+    mut main_world: ResMut<MainWorld>,
+) {
+    let ids = core::mem::take(&mut pending_gpu_data_takes.ids);
+    main_world.resource_scope(|_world, mut assets: Mut<Assets<A::SourceAsset>>| {
+        for id in ids {
+            if let Some(asset) = assets.remove(id) {
+                extracted_assets.extracted.push((id, asset));
+                extracted_assets.added.insert(id);
             }
-
-            cached_state.state.apply(world);
-        },
-    );
+        }
+    });
 }
 
 // TODO: consider storing inside system?

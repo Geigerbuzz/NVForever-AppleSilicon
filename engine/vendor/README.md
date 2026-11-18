@@ -103,6 +103,14 @@ Sun shadows' Performance mode and staggered cascades, nvforever shadow_rate.rs),
   world's hold is cleared for that frame, so every cascade is drawn into the new texture
   instead of a held one sampling an empty or stale layer (#2182 review). It logs
   `held shadow maps: a new directional shadow texture`.
+- `src/render/light.rs` `extract_lights` (2026-11-18, the extraction audit): a held
+  cascade's visible list is not extracted again. `HoldDirectionalShadowMaps` is read from
+  the main world (the extracted copy is written by another system, with no ordering here)
+  and a subview whose bit is set keeps the `RenderExtractedShadowMapVisibleEntities` entry
+  the frame that drew its map put there; that is the list the map was drawn with. Nothing
+  reads it on the holding frame: `per_view_shadow_pass` and `gather_shadow_cascades_for_view`
+  skip those views, and the next drawn frame extracts the list afresh. With no bits set
+  every cascade is extracted as before.
 
 Bevy inserts no such resource, and without it (or with no bits set) nothing changes.
 Whoever sets it must hand the lights the held cascades as the frame that drew them had
@@ -110,6 +118,23 @@ them, as the game does.
 Upstream has no way to draw a light's shadow map less often than every frame.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+Read-only asset extraction (2026-11-18, the extraction audit): `render_asset.rs` and
+`erased_render_asset.rs`, each part marked by a comment starting `NVForever read-only asset
+extraction`. Upstream's `extract_render_asset::<A>` and `extract_erased_render_asset::<A>`
+take `ResMut<MainWorld>`, so each is a write barrier against every `Extract<…>` system in
+`ExtractSchedule`; the eight material types and the texture/mesh/shader-buffer plugins make
+12–16 of them. Both systems now read the asset events (`Local<MessageCursor<AssetEvent<A>>>`
+over `Res<Messages<…>>`) and the assets (`Res<Assets<…>>`) through `Extract<…>`, which is
+read-only, so they run beside every other extract system. Assets whose usage is exactly
+`RenderAssetUsages::RENDER_WORLD` cannot be cloned; their IDs are collected in a new
+render-world resource (`PendingRenderAssetGpuDataTakes` / `PendingErasedRenderAssetGpuDataTakes`)
+and moved out by a second system (`take_render_asset_gpu_data` /
+`take_erased_render_asset_gpu_data`) that takes `ResMut<MainWorld>` and is skipped by a run
+condition whenever the list is empty — every settled frame. The untracked write path and the
+error text are upstream's, and the previous GPU asset is `None` as it was (the old code looked
+it up in the main world, where `RenderAssets` does not live). Without `RENDER_WORLD`-only
+assets the writers never run and the extraction is pure reading.
 
 [documented: `src/render_resource/pipeline_cache.rs::create_pipeline_task`, #2317]
 `RENDER_DEVICE_API_GATE` gates pipeline creation on task threads (and synchronous creation).
