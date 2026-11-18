@@ -4679,6 +4679,7 @@ dependencies = [
  "fnv-voice",
  "fnv-world",
  "infinitier_bik_decoder",
+ "libc",
  "nvf-assets",
  "png",
  "rand_chacha",

@@ -330,8 +330,15 @@ impl crate::Surface for super::Surface {
         render_layer.setMaximumDrawableCount(config.maximum_frame_latency as usize + 1);
         render_layer.setDrawableSize(drawable_size);
         // https://developer.apple.com/documentation/quartzcore/cametallayer/allowsnextdrawabletimeout
+        // NVForever (2026-11-18): keep the layer's timeout on (the `CAMetalLayer` default). With
+        // it off, a stalled compositor makes `nextDrawable` wait for as long as the stall lasts -
+        // 400-430 ms stalls were measured in `prepare_windows` - and wgpu's own 1000 ms acquire
+        // timeout (`wgpu-core`'s `FRAME_TIMEOUT_MS`, ignored below) cannot cut it short. With it
+        // on, the layer gives up after its own timeout, `nextDrawable` returns nil, and the frame
+        // is dropped as a `Timeout` instead of stalling the caller. It only matters when no
+        // drawable frees up; a vsynced window still gets one every refresh.
         if available!(macos = 10.13, ios = 11.0, tvos = 11.0, visionos = 1.0) {
-            render_layer.setAllowsNextDrawableTimeout(false);
+            render_layer.setAllowsNextDrawableTimeout(true);
         }
         if OsFeatures::display_sync() {
             render_layer.setDisplaySyncEnabled(display_sync);

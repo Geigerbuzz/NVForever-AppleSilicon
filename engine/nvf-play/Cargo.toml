@@ -43,6 +43,11 @@ rodio = { version = "0.22", default-features = false, features = ["mp3", "vorbis
 # already build (no second copy).
 png = "0.18"
 
+# The simulation worker's QoS on macOS (`pthread_set_qos_class_self_np`), so it stays on a
+# performance core while it owns `Game` for a frame (engine/nvf-play/src/script/pipeline.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["intro-video"]
 # The intro film before a new game (src/intro.rs); its Bink decoder is GPL-3.0-or-later,

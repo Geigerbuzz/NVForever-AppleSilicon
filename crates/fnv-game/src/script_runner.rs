@@ -13,6 +13,12 @@
 //! the main menu's New Game; not behind the main menu, #1548). A load while
 //! playing starts a new run in NVForever, so Restart comes again after every load, as
 //! GetGameRestarted does.
+//!
+//! These are one-shot moments, not a per-frame run. A "ScriptRunner mod" goes on with
+//! `SetGameMainLoopCallback`, `SetOn…EventHandler` and `ScriptWait`; those run inside
+//! `Game::tick`, so the 60 Hz gameplay clock gates them and the script pipeline
+//! (`nvf-play` `script::pipeline`, `NVF_SIM_THREAD=1`) owns them on its worker. The
+//! moment files themselves are put in the same tick batch by that pipeline.
 
 use crate::game::{Game, RunCtx};
 use crate::data::Compiled;

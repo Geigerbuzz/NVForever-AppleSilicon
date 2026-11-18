@@ -39,6 +39,7 @@ mod anim_paths;
 mod actor_feet;
 mod tumble;
 mod turret_aim;
+mod task_budget;
 mod actor_jumps;
 mod actor_materials;
 mod anim_objects;
@@ -1012,21 +1013,30 @@ fn command_line() -> Vec<String> {
     COMMAND_LINE.get().map_or_else(|| std::env::args().skip(1).collect(), |a| a[1..].to_vec())
 }
 
-/// Bevy's task pools. Test aid `NVF_PLAY_TEST_ASYNC_THREADS=<n>` sets the async compute
-/// pool's size, to compare with a smaller machine's. Pipelines compile there; the game's
-/// file reads have a pool of their own, with an aid of its own (`nvf_assets::read_pool`).
+/// Bevy's task pools. Test aids `NVF_COMPUTE_THREADS=<n>` (clamped 2..=8) and
+/// `NVF_PLAY_TEST_ASYNC_THREADS=<n>` override the two sizes for an A/B; the defaults come
+/// from [`task_budget`] after main, render and the simulation worker (`cores - 3`).
 ///
-/// The compute pool is what a multi-threaded `Update` runs on. Bevy's defaults split 10
-/// logical CPUs into io 3 + async 3 + compute 4 (`task_pool_plugin.rs:113-146`, 25 % each),
-/// so the game's systems got 4 workers, not the 6 performance cores
-/// (docs/design/frame-rate-audit.md; investigations 17 §5.1). One io and two async threads
-/// leave `compute` 6 on a 10-CPU machine (5 on an 8-CPU one); macOS may still place a task
-/// on an efficiency core.
+/// Pipelines compile on async compute; the game's file reads have a pool of their own,
+/// with an aid of its own (`nvf_assets::read_pool`). The compute pool is what a
+/// multi-threaded `Update` runs on. On the 10-core M2 Pro that is io 1, async 2, compute 7;
+/// on the 8-core M1 mini, io 1, async 1, compute 5. macOS may still place a pool task on
+/// an efficiency core; the simulation worker asks for `QOS_CLASS_USER_INTERACTIVE`.
 fn task_pools(placed: Option<usize>) -> TaskPoolPlugin {
+    let cores = bevy::tasks::available_parallelism();
+    let budget = task_budget::budget(cores);
     let mut task_pool_options = bevy::app::TaskPoolOptions::default();
-    task_pool_options.io.max_threads = 1;
-    task_pool_options.async_compute.max_threads = 2;
-    task_pool_options.compute.max_threads = 6;
+    task_pool_options.io.min_threads = budget.io;
+    task_pool_options.io.max_threads = budget.io;
+    task_pool_options.async_compute.min_threads = budget.async_compute;
+    task_pool_options.async_compute.max_threads = budget.async_compute;
+    let mut compute = budget.compute;
+    if let Some(n) = std::env::var("NVF_COMPUTE_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+        compute = n.clamp(2, 8);
+        info!("test aid NVF_COMPUTE_THREADS: {compute}");
+    }
+    task_pool_options.compute.min_threads = 1;
+    task_pool_options.compute.max_threads = compute;
     if let Some(n) = placed {
         task_pool_options.max_total_threads = n;
     }
@@ -1035,6 +1045,10 @@ fn task_pools(placed: Option<usize>) -> TaskPoolPlugin {
         task_pool_options.async_compute.max_threads = n;
         info!("test aid NVF_PLAY_TEST_ASYNC_THREADS: {n}");
     }
+    info!(
+        "task pools: io {}, async {}, compute {} (cores {cores})",
+        task_pool_options.io.max_threads, task_pool_options.async_compute.max_threads, task_pool_options.compute.max_threads
+    );
     TaskPoolPlugin { task_pool_options }
 }
 

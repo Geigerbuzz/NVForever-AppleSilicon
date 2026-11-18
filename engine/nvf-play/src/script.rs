@@ -47,6 +47,9 @@
 //!
 //! Switches and test aids (environment):
 //! - `NVF_PLAY_SCRIPTS=0` turns scripts off (Layer 4 play as before).
+//! - `NVF_SIM_THREAD=1` runs the due script tick on a worker after physics, joined before
+//!   the next frame's input; the tick's effects are applied at the next frame's scripts
+//!   (one frame of script latency). `docs/design/sim-thread.md`.
 //! - `NVF_PLAY_SCRIPT_TRACE=<path>` writes the trace events as JSON lines (one
 //!   `fnv.script.trace/1` event per line, with `t` = seconds since scripts started and `gt`
 //!   = the runtime's game time, `Game::time`), the test aids (`aid`), the player's
@@ -106,6 +109,10 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
 use std::time::Instant;
+
+/// The one-frame script pipeline (`NVF_SIM_THREAD=1`): the tick on a worker, its outcome
+/// applied at the next frame's scripts. See the module notes.
+pub(crate) mod pipeline;
 
 /// MenuMode code while a message box is open (`fnv_game::game::menus::MESSAGE`): shipped
 /// scripts read the chosen button in `Begin MenuMode 1001` blocks [observed: FalloutNV
@@ -256,6 +263,12 @@ pub struct ScriptState {
     /// Test aid `NVF_PLAY_TEST_MOD_LOG` (`crate::mod_log`): how the mods loaded and what
     /// their scripts met, in the log; none when the aid is off.
     pub mod_log: Option<crate::mod_log::ModLog>,
+    /// The one-frame script pipeline (`NVF_SIM_THREAD=1`), when it is on: the tick of a
+    /// frame runs on this worker and the runtime is back before the next frame's input.
+    pub pipeline: Option<pipeline::Pipeline>,
+    /// The tick the previous frame's worker ran, waiting for `PlaySet::Scripts` to apply
+    /// its event effects (one frame of script latency).
+    pub pending: Option<pipeline::TickOutcome>,
 }
 
 /// A save's game snapshot for the runtime to restore when it is made (`crate::save`).
@@ -397,7 +410,7 @@ impl ScriptState {
         let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
+        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None, pipeline: None, pending: None }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -566,15 +579,25 @@ const SCRIPT_PUSH_MAX_SPEED: f32 = 20_000.0;
 /// line from the push's origin to its centre (straight up from the origin itself).
 fn apply_pushes(g: &mut Game, phys: &mut PhysState) {
     for (r, origin, force) in std::mem::take(&mut g.gaps.pushes) {
-        let Some(c) = phys.world.ref_center(r.0) else { continue };
-        let d = [c[0] - origin[0], c[1] - origin[1], c[2] - origin[2]];
-        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let dir = if len > 1e-3 { [d[0] / len, d[1] / len, d[2] / len] } else { [0.0, 0.0, 1.0] };
-        let Some(m) = phys.world.ref_mass(r.0) else { continue };
-        let k = force * SCRIPT_PUSH_SPEED * m;
-        let pushed = phys.world.push_ref(r.0, c, [dir[0] * k, dir[1] * k, dir[2] * k], SCRIPT_PUSH_MAX_SPEED);
-        debug!("script: PushObject {r} force {force}: {}", pushed.map_or("no loose body".to_string(), |v| format!("{v:.0} units/s")));
+        apply_push(phys, r, origin, force);
     }
+}
+
+/// One queued script push (the pipeline's worker returns these instead of mutating
+/// physics; main applies them before its next step, as the synchronous tick did).
+pub(crate) fn apply_push_op(phys: &mut PhysState, op: pipeline::PushOp) {
+    apply_push(phys, op.reference, op.origin, op.force);
+}
+
+fn apply_push(phys: &mut PhysState, r: FormId, origin: [f32; 3], force: f32) {
+    let Some(c) = phys.world.ref_center(r.0) else { return };
+    let d = [c[0] - origin[0], c[1] - origin[1], c[2] - origin[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let dir = if len > 1e-3 { [d[0] / len, d[1] / len, d[2] / len] } else { [0.0, 0.0, 1.0] };
+    let Some(m) = phys.world.ref_mass(r.0) else { return };
+    let k = force * SCRIPT_PUSH_SPEED * m;
+    let pushed = phys.world.push_ref(r.0, c, [dir[0] * k, dir[1] * k, dir[2] * k], SCRIPT_PUSH_MAX_SPEED);
+    debug!("script: PushObject {r} force {force}: {}", pushed.map_or("no loose body".to_string(), |v| format!("{v:.0} units/s")));
 }
 
 /// The landscape texture (LTEX) showing most at game-space `p` in exterior cell (`x`,
@@ -590,6 +613,166 @@ fn land_texture_at(play: &PlayData, world: u32, x: i32, y: i32, p: [f32; 3]) -> 
     let (lx, ly) = (p[0] - x as f32 * size, p[1] - y as f32 * size);
     let (best, share) = cover.textures().into_iter().map(|t| (t, cover.at(t, lx, ly))).fold((None, 0.0f32), |b, (t, a)| if a > b.1 { (Some(t), a) } else { b });
     best.filter(|_| share >= 1.0 - share)
+}
+
+/// Apply a completed tick's outcome on main: stats, trace, event effects, messages and
+/// HUD lines. The synchronous path calls it with the tick it just ran; the pipeline calls
+/// it at the next frame's scripts with the worker's result (one frame of script latency).
+#[allow(clippy::too_many_arguments)]
+fn apply_tick_outcome(
+    st: &mut ScriptState,
+    outcome: pipeline::TickOutcome,
+    play: &PlayWorld,
+    sim: &SimState,
+    location: Location,
+    hud: &mut ScriptHud,
+    corner: &mut crate::corner_messages::CornerMessages,
+    quest_lines: &mut crate::quest_messages::QuestMessages,
+    changed: &mut MessageWriter<RefChanged>,
+    fades: &mut MessageWriter<crate::fade::RefFade>,
+    repose: &mut MessageWriter<crate::RefRepose>,
+    travel: &mut MessageWriter<TravelRequest>,
+    open: &mut MessageWriter<OpenContainer>,
+    bindings: Option<&crate::bindings::Bindings>,
+    screen: &mut crate::loading::Loading,
+    sit: &mut MessageWriter<crate::furniture::UseFurniture>,
+    terminals: &mut MessageWriter<crate::terminal::OpenTerminal>,
+) {
+    let ScriptState { rt: Some(rt), trace, mod_log, .. } = st else { return };
+    let pipeline::TickOutcome { events, skip, late, culled, move_fades, marked, answered_boxes, loading_menu, pushes: _pushes, script_runner, aid_lines, console_turned, ms, t, gt, ticked: _, feet, .. } = outcome;
+    pipeline::log_runs(&script_runner);
+    for m in answered_boxes {
+        info!("--no-messages: answered message box {m} without opening it");
+    }
+    rt.stats.frames += 1;
+    rt.stats.total_ms += ms;
+    if ms > rt.stats.worst_ms {
+        rt.stats.worst_ms = ms;
+        if rt.stats.frames > 1 && ms > 4.0 {
+            debug!("scripts took {ms:.1} ms this frame (the longest so far)");
+        }
+    }
+    rt.stats.events += events.len() as u64;
+    let ctx = PlayCtx { sim, data: rt.game.data, index: play.index, children: &rt.children, quests: &rt.game.quests, game: &rt.game };
+    let mut effects = script_events::effects(&events, &skip, &ctx);
+    // Objects a script moved, turned or resized: their collision follows (`crate::phys`).
+    for r in rt.game.turned.union(&console_turned) {
+        repose.write(crate::RefRepose { form_id: r.0 });
+    }
+    for r in late {
+        info!("script: {} disabled after its fade", rt.game.data.name(r));
+        effects.push(ScriptEffect::RefChanged(r.0));
+        effects.extend(ctx.enable_children(r).into_iter().map(|c| ScriptEffect::RefChanged(c.0)));
+    }
+    for r in culled {
+        info!("script: {} {} by its critical stage", rt.game.data.name(r), if rt.game.culled(r) { "culled" } else { "drawn again" });
+        effects.push(ScriptEffect::RefChanged(r.0));
+    }
+    for (r, fade_in) in move_fades {
+        info!("script: {} fades {} for MoveToMarkerWithFade", rt.game.data.name(r), if fade_in { "in after its move" } else { "out before it" });
+        effects.push(ScriptEffect::Fade { form_id: r.0, fade_in });
+    }
+    for r in marked {
+        info!("script: {r} marked for delete");
+        effects.push(ScriptEffect::RefChanged(r.0));
+        effects.extend(ctx.enable_children(r).into_iter().map(|c| ScriptEffect::RefChanged(c.0)));
+    }
+    if let Some(log) = mod_log.as_mut() {
+        crate::mod_log::frame(log, &mut rt.game, &events);
+    }
+    for e in &events {
+        log_event(rt.game.data, e);
+        crate::dialogue::log_farewell(&mut rt.game, e);
+        if let EventKind::LineStarted { info, .. } = &e.kind {
+            if !hud.knows_line(*info) {
+                hud.remember_line(*info, responses(play, *info));
+            }
+        }
+    }
+    if let Some(log) = trace.as_mut() {
+        for l in &aid_lines {
+            log.write(l);
+        }
+        for e in &events {
+            if let Ok(mut v) = serde_json::to_value(e) {
+                v["t"] = serde_json::json!(t);
+                v["gt"] = serde_json::json!(gt);
+                log.write(&v);
+            }
+        }
+        if !events.is_empty() || !aid_lines.is_empty() {
+            let _ = log.out.flush();
+        }
+    }
+    if loading_menu && !effects.iter().any(|e| matches!(e, ScriptEffect::Travel(_) | ScriptEffect::DoorTravel(_))) {
+        info!("script: EnableLoadingMenu with no move of the player: no loading screen (a screen without travel is not built)");
+    }
+    let mut sent = BTreeSet::new();
+    for e in effects {
+        let door = matches!(e, ScriptEffect::DoorTravel(_));
+        match e {
+            ScriptEffect::RefChanged(id) => {
+                if sent.insert(id) {
+                    changed.write(RefChanged::new(id));
+                }
+            }
+            ScriptEffect::Fade { form_id, fade_in } => {
+                fades.write(crate::fade::RefFade { form_id, fade_in });
+            }
+            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t) if crate::stress::holds_player() => {
+                info!("test aid NVF_PLAY_TEST_STRESS: a script's move of the player to {:?} / {:?} at {:?} left out", t.interior, t.world, t.feet);
+            }
+            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t) => {
+                let here = t.destination(location) == location
+                    && feet.is_some_and(|f| (f[0] - t.feet[0]).hypot(f[1] - t.feet[1]) < 32.0 && (f[2] - t.feet[2]).abs() < 64.0);
+                if here {
+                    info!("script: the player is moved to where they stand ({:?}); no travel", t.feet);
+                } else {
+                    let pitch = t.pitch_deg.map_or_else(|| "kept".to_string(), |p| format!("{:.1}", p + 0.0));
+                    info!("script: travel to {:?} / {:?} at {:?} heading {:.1} pitch {pitch}", t.interior, t.world, t.feet, t.heading_deg);
+                    if loading_menu {
+                        info!("script: EnableLoadingMenu: the travel's loading screen is one for anywhere");
+                        screen.generic_next = true;
+                    }
+                    screen.plan_travel(crate::loading::TravelKind::Script);
+                    screen.arriving = door;
+                    travel.write(TravelRequest(t));
+                }
+            }
+            ScriptEffect::OpenContainer(c) => {
+                open.write(OpenContainer { container: c });
+            }
+            ScriptEffect::Notify(mut note) => {
+                note.text = rt.game.expand_codes(&note.text);
+                if let Some(b) = bindings {
+                    note.text = crate::lockpick::help::expand_keys(&note.text, b);
+                }
+                info!("on screen: {}", note.text.trim().replace('\n', " / "));
+                corner.push(note);
+            }
+            ScriptEffect::Quest(n) if rt.game.ui.quest_messages_off => info!("quest message dropped (ToggleQuestMessages 0): {}", crate::quest_messages::describe(&n)),
+            ScriptEffect::Quest(n) => {
+                info!("quest message: {}", crate::quest_messages::describe(&n));
+                quest_lines.push(n);
+            }
+            ScriptEffect::MessageBox(mut b) => {
+                b.text = rt.game.expand_codes(&b.text);
+                b.buttons = b.buttons.iter().map(|t| rt.game.expand_codes(t)).collect();
+                if let Some(k) = bindings {
+                    b.text = crate::lockpick::help::expand_keys(&b.text, k);
+                }
+                hud.message_box(b);
+            }
+            ScriptEffect::UseFurniture(reference) => {
+                info!("script: the player uses furniture {reference:08X} (a script's Activate)");
+                sit.write(crate::furniture::UseFurniture { reference });
+            }
+            ScriptEffect::OpenTerminal(reference) => {
+                info!("script: terminal {reference:08X} opens (a script's Activate)");
+                terminals.write(crate::terminal::OpenTerminal { reference });
+            }
+        }
+    }
 }
 
 fn with_ray_caster<R>(phys: &mut PhysState, play: &PlayData, worldspace: u32, f: impl FnOnce() -> R) -> R {
@@ -1681,13 +1864,19 @@ impl Plugin for ScriptPlugin {
         let no_messages = app.world().contains_resource::<NoMessages>();
         let mut st = ScriptState::new(d, refs, new_game, unattended, no_messages);
         st.start = GameStart::of_app(app);
+        // `NVF_SIM_THREAD=1`: the script tick on a worker after physics, joined before the
+        // next frame's input (one frame of script latency; see `script::pipeline`).
+        st.pipeline = pipeline::Pipeline::from_env();
         app.insert_resource(st)
             .insert_resource(crate::pause::WorldAidClock::from_env())
+            .init_resource::<crate::sim_thread::SimView>()
             .init_resource::<ClockScale>()
             .init_resource::<PlayerTimeScale>()
             .add_plugins((crate::script_hud::ScriptHudPlugin, crate::script_draw::ScriptDrawPlugin, crate::dialogue::DialoguePlugin))
-            .add_systems(Update, (take_pending_game, crate::script_hud::menu_keys, crate::tutorial_menu::keys, run_scripts, start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done).chain().in_set(PlaySet::Scripts))
-            .add_systems(Last, (crate::aid::report, crate::query_job::report, write_final));
+            .add_systems(PreUpdate, pipeline::join_script_tick.before(bevy::input::InputSystems))
+            .add_systems(Update, (apply_pending_scripts, take_pending_game, crate::script_hud::menu_keys, crate::tutorial_menu::keys, run_scripts, start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done).chain().in_set(PlaySet::Scripts))
+            .add_systems(Last, (crate::aid::report, crate::query_job::report, write_final).chain())
+            .add_systems(Last, pipeline::submit_script_tick.after(write_final).after(crate::aid::report).after(crate::query_job::report));
     }
 }
 
@@ -1933,6 +2122,30 @@ type ScreenAndMenus<'w, 's> = (
 /// and its opening, before New Game (#1548, #1732; the build used to finish well after it).
 fn runtime_waits(held: bool, menu_to_open: bool) -> bool {
     held || menu_to_open
+}
+
+/// Apply the previous frame's pipelined tick at the start of `PlaySet::Scripts`, before
+/// the menu keys and HUD read the runtime: a message box the tick opened is on screen for
+/// this frame's keys (its effects are still one frame after the synchronous path).
+#[allow(clippy::too_many_arguments)]
+fn apply_pending_scripts(
+    play: Res<PlayWorld>,
+    sim: Res<SimState>,
+    location: Res<Location>,
+    mut script: ResMut<ScriptState>,
+    mut hud: ResMut<ScriptHud>,
+    mut corner: ResMut<crate::corner_messages::CornerMessages>,
+    mut quest_lines: ResMut<crate::quest_messages::QuestMessages>,
+    (mut changed, mut fades, mut repose): (MessageWriter<RefChanged>, MessageWriter<crate::fade::RefFade>, MessageWriter<crate::RefRepose>),
+    mut travel: MessageWriter<TravelRequest>,
+    mut open: MessageWriter<OpenContainer>,
+    (mut sit, mut terminals, _, _, _): UsesAndLoads,
+    (mut screen, bindings, _, _, _, _): ScreenAndMenus,
+) {
+    let st = &mut *script;
+    if let Some(outcome) = st.pending.take() {
+        apply_tick_outcome(st, outcome, &play, &sim, *location, &mut hud, &mut corner, &mut quest_lines, &mut changed, &mut fades, &mut repose, &mut travel, &mut open, bindings.as_deref(), &mut screen, &mut sit, &mut terminals);
+    }
 }
 
 /// One frame of scripts, then their effects.
@@ -2220,6 +2433,20 @@ pub(crate) fn run_scripts(
     // clock stands still under a menu (`--menu-pause original`), so MenuMode scripts and
     // a conversation's lines go on.
     let dt = game_dt;
+    // The one-frame pipeline: a single due tick, no script menu holding the world. A
+    // two-tick frame keeps the synchronous path (the trigger update between ticks sees
+    // the first tick's game state); a menu frame keeps it so the menu sees its own tick.
+    let async_tick = st.pipeline.is_some()
+        && ticks == 1
+        && !rt.game.in_menu()
+        && !rt.game.paused()
+        // A load or a new game's one-shot ScriptRunner moment and NewGame dispatch stay
+        // in the synchronous order of their first tick.
+        && rt.loaded_pending.is_none()
+        && !rt.new_game_files
+        && !rt.opening_pending;
+    let mut prepared: Option<pipeline::TickRequest> = None;
+    let mut sr_moments: Vec<Moment> = Vec::new();
     let t0 = Instant::now();
     let mut marked = Vec::new();
     // EnableLoadingMenu this frame (`fnv_game::functions::ui::enable_loading_menu`).
@@ -2250,7 +2477,12 @@ pub(crate) fn run_scripts(
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let n = rt.game.dispatch_event("LoadGame", vec![fnv_script::vm::XVal::Str(name)], None) + rt.game.dispatch_event("PostLoadGame", vec![fnv_script::vm::XVal::Num(1.0)], None);
                 info!("scripts: LoadGame and PostLoadGame after the start menu's frames ({n} handlers ran)");
-                log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
+                if async_tick {
+                    // The batch's ScriptRunner runs on the tick, before `Game::tick`.
+                    sr_moments.push(Moment::Load);
+                } else {
+                    log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
+                }
             }
         }
         rt.observe_inventory();
@@ -2271,7 +2503,11 @@ pub(crate) fn run_scripts(
         }
         rt.follow_player();
         if std::mem::take(&mut rt.new_game_files) {
-            log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
+            if async_tick {
+                sr_moments.push(Moment::NewGame);
+            } else {
+                log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
+            }
         }
         if std::mem::take(&mut rt.opening_pending) {
             // The extender's NewGame event as the new game begins; a `--cell` start is
@@ -2338,187 +2574,87 @@ pub(crate) fn run_scripts(
         // so a key a player tapped between two ticks is not lost (`script_input.rs`).
         rt.game.input.begin_tick();
         // The clock's ticks for this frame: one, or two when a slow frame owes a second.
-        for _ in 0..ticks {
-            if !rt.game.paused() {
-                crate::script_trigger::update(rt, &play, &phys, player_capsule);
+        if async_tick {
+            // The triggers read the physics model cache on main; the tick itself (and
+            // the ScriptRunner moments found above) goes to the worker.
+            for _ in 0..ticks {
+                if !rt.game.paused() {
+                    crate::script_trigger::update(rt, &play, &phys, player_capsule);
+                }
             }
-            rt.game.cfg.frame_seconds = dt;
-            with_ray_caster(&mut phys, &play.0, location.world, || rt.game.tick());
-            apply_pushes(&mut rt.game, &mut phys);
+            prepared = Some(pipeline::TickRequest {
+                generation: 0,
+                step: clock.as_deref().map_or(0, |c| c.ticks().saturating_sub(u64::from(ticks))),
+                ticks,
+                dt,
+                player_key: phys.player.as_ref().map(|c| c.key()),
+                from,
+                aid_from,
+                worldspace: location.world,
+                script_runner: std::mem::take(&mut sr_moments),
+                feet: player_capsule.map(|c| c.feet),
+                aid_lines: std::mem::take(&mut aid_lines),
+                console_turned: console_turned.clone(),
+            });
+        } else {
+            for _ in 0..ticks {
+                if !rt.game.paused() {
+                    crate::script_trigger::update(rt, &play, &phys, player_capsule);
+                }
+                rt.game.cfg.frame_seconds = dt;
+                with_ray_caster(&mut phys, &play.0, location.world, || rt.game.tick());
+                apply_pushes(&mut rt.game, &mut phys);
+            }
+            rt.ticked = true;
+            crate::aid::after_tick(rt, aid_from);
+            // A script's `Activate player` on an actor: the player talks to it.
+            rt.talk_after(from);
+            rt.talk_when_awake();
+            rt.finish_answer();
+            rt.snapshot_inventory();
+            marked = rt.newly_marked();
+            loading_menu = std::mem::take(&mut rt.game.ui.loading_menu);
         }
-        rt.ticked = true;
-        crate::aid::after_tick(rt, aid_from);
-        // A script's `Activate player` on an actor: the player talks to it.
-        rt.talk_after(from);
-        rt.talk_when_awake();
-        rt.finish_answer();
-        rt.snapshot_inventory();
-        marked = rt.newly_marked();
-        loading_menu = std::mem::take(&mut rt.game.ui.loading_menu);
     });
     st.walks.extend(walks);
     st.console_out.extend(console_out);
     st.query_job = query_job;
-    for m in rt.game.take_answered_boxes() {
-        info!("--no-messages: answered message box {m} without opening it");
-    }
-    let ms = t0.elapsed().as_secs_f64() * 1e3;
-    rt.stats.frames += 1;
-    rt.stats.total_ms += ms;
-    if ms > rt.stats.worst_ms {
-        rt.stats.worst_ms = ms;
-        if rt.stats.frames > 1 && ms > 4.0 {
-            debug!("scripts took {ms:.1} ms this frame (the longest so far)");
+    if let Some(request) = prepared {
+        // The frame's last system hands the runtime and the scene to the worker; its
+        // effects are applied at the next frame's scripts (`join_script_tick`).
+        if let Some(pipeline) = st.pipeline.as_mut() {
+            let t = Instant::now();
+            let scene = phys.world.query_scene();
+            let scene_ms = crate::sim_thread::since_ms(t);
+            pipeline.prepare(request, scene, play.0, scene_ms);
         }
+        return;
     }
-    // Effects of everything since the last frame (this frame's tick and any activation
-    // by hand earlier in the frame).
-    let events = std::mem::take(&mut rt.game.events);
-    let skip = std::mem::take(&mut rt.skip);
-    rt.stats.events += events.len() as u64;
-    // References a `Disable 1` held enabled while they faded, disabled now: their visuals,
-    // collision and enable children follow.
-    let late = std::mem::take(&mut rt.game.script_looks.disabled_after_fade);
-    // References a critical stage culled or brought back (SetCriticalStage,
-    // `activate::drawn`), and MoveToMarkerWithFade's fades (`fade`).
-    let culled = std::mem::take(&mut rt.game.script_looks.critical_changed);
-    let move_fades = std::mem::take(&mut rt.game.script_looks.fades);
-    let ctx = PlayCtx { sim: &sim, data: rt.game.data, index: play.index, children: &rt.children, quests: &rt.game.quests, game: &rt.game };
-    let mut effects = script_events::effects(&events, &skip, &ctx);
-    // Objects a script moved, turned or resized: their collision follows (`crate::phys`).
-    for r in rt.game.turned.union(&console_turned) {
-        repose.write(crate::RefRepose { form_id: r.0 });
-    }
-    for r in late {
-        info!("script: {} disabled after its fade", rt.game.data.name(r));
-        effects.push(ScriptEffect::RefChanged(r.0));
-        effects.extend(ctx.enable_children(r).into_iter().map(|c| ScriptEffect::RefChanged(c.0)));
-    }
-    for r in culled {
-        info!("script: {} {} by its critical stage", rt.game.data.name(r), if rt.game.culled(r) { "culled" } else { "drawn again" });
-        effects.push(ScriptEffect::RefChanged(r.0));
-    }
-    for (r, fade_in) in move_fades {
-        info!("script: {} fades {} for MoveToMarkerWithFade", rt.game.data.name(r), if fade_in { "in after its move" } else { "out before its move" });
-        effects.push(ScriptEffect::Fade { form_id: r.0, fade_in });
-    }
-    for r in marked {
-        info!("script: {r} marked for delete");
-        effects.push(ScriptEffect::RefChanged(r.0));
-        effects.extend(ctx.enable_children(r).into_iter().map(|c| ScriptEffect::RefChanged(c.0)));
-    }
-    let t = secs(rt.started);
-    let gt = rt.game.time;
-    if let Some(log) = st.mod_log.as_mut() {
-        crate::mod_log::frame(log, &mut rt.game, &events);
-    }
-    for e in &events {
-        log_event(rt.game.data, e);
-        crate::dialogue::log_farewell(&mut rt.game, e);
-        if let EventKind::LineStarted { info, .. } = &e.kind {
-            if !hud.knows_line(*info) {
-                hud.remember_line(*info, responses(&play, *info));
-            }
+    let outcome = {
+        let rt = st.rt.as_mut().expect("the runtime above");
+        pipeline::TickOutcome {
+            generation: 0,
+            step: clock.as_deref().map_or(0, |c| c.ticks().saturating_sub(u64::from(ticks))),
+            events: std::mem::take(&mut rt.game.events),
+            skip: std::mem::take(&mut rt.skip),
+            late: std::mem::take(&mut rt.game.script_looks.disabled_after_fade),
+            culled: std::mem::take(&mut rt.game.script_looks.critical_changed),
+            move_fades: std::mem::take(&mut rt.game.script_looks.fades),
+            marked: std::mem::take(&mut marked),
+            answered_boxes: rt.game.take_answered_boxes(),
+            loading_menu,
+            pushes: Vec::new(),
+            script_runner: Vec::new(),
+            aid_lines,
+            console_turned,
+            ms: t0.elapsed().as_secs_f64() * 1e3,
+            t: secs(rt.started),
+            gt: rt.game.time,
+            ticked: rt.ticked,
+            feet: player_capsule.map(|c| c.feet),
         }
-    }
-    if let Some(log) = st.trace.as_mut() {
-        for l in &aid_lines {
-            log.write(l);
-        }
-        for e in &events {
-            if let Ok(mut v) = serde_json::to_value(e) {
-                v["t"] = serde_json::json!(t);
-                v["gt"] = serde_json::json!(gt);
-                log.write(&v);
-            }
-        }
-        if !events.is_empty() || !aid_lines.is_empty() {
-            let _ = log.out.flush();
-        }
-    }
-    if loading_menu && !effects.iter().any(|e| matches!(e, ScriptEffect::Travel(_) | ScriptEffect::DoorTravel(_))) {
-        info!("script: EnableLoadingMenu with no move of the player: no loading screen (a screen without travel is not built)");
-    }
-    let mut sent = BTreeSet::new();
-    let feet = phys.player.as_ref().map(|c| c.feet);
-    for e in effects {
-        // The player's own trip through a door, not a script's MoveTo (`Loading::arriving`).
-        let door = matches!(e, ScriptEffect::DoorTravel(_));
-        match e {
-            ScriptEffect::RefChanged(id) => {
-                if sent.insert(id) {
-                    changed.write(RefChanged::new(id));
-                }
-            }
-            ScriptEffect::Fade { form_id, fade_in } => {
-                fades.write(crate::fade::RefFade { form_id, fade_in });
-            }
-            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t) if crate::stress::holds_player() => {
-                info!("test aid NVF_PLAY_TEST_STRESS: a script's move of the player to {:?} / {:?} at {:?} left out", t.interior, t.world, t.feet);
-            }
-            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t) => {
-                // A move to where the player already stands (VCG00 stage 0's MoveTo to the
-                // new game's start) needs no loading.
-                let here = t.destination(*location) == *location
-                    && feet.is_some_and(|f| (f[0] - t.feet[0]).hypot(f[1] - t.feet[1]) < 32.0 && (f[2] - t.feet[2]).abs() < 64.0);
-                if here {
-                    info!("script: the player is moved to where they stand ({:?}); no travel", t.feet);
-                } else {
-                    // `+ 0.0` prints a level -0.0 as 0.0.
-                    let pitch = t.pitch_deg.map_or_else(|| "kept".to_string(), |p| format!("{:.1}", p + 0.0));
-                    info!("script: travel to {:?} / {:?} at {:?} heading {:.1} pitch {pitch}", t.interior, t.world, t.feet, t.heading_deg);
-                    if loading_menu {
-                        // EnableLoadingMenu before the move: its screen is one for
-                        // anywhere, not the destination's [documented: GECK wiki
-                        // EnableLoadingMenu].
-                        info!("script: EnableLoadingMenu: the travel's loading screen is one for anywhere");
-                        screen.generic_next = true;
-                        loading_menu = false;
-                    }
-                    screen.plan_travel(crate::loading::TravelKind::Script);
-                    screen.arriving = door;
-                    travel.write(TravelRequest(t));
-                }
-            }
-            ScriptEffect::OpenContainer(c) => {
-                open.write(OpenContainer { container: c });
-            }
-            ScriptEffect::Notify(mut note) => {
-                // The player string codes (`&PCName;`) as they read now; ShowMessage's
-                // text has them already, MessageEx's and the notes' not (`fnv_game::text_codes`).
-                note.text = rt.game.expand_codes(&note.text);
-                // Key strings (`&sUActnVats;`) name the keys bound now.
-                if let Some(b) = bindings.as_deref() {
-                    note.text = crate::lockpick::help::expand_keys(&note.text, b);
-                }
-                info!("on screen: {}", note.text.trim().replace('\n', " / "));
-                corner.push(note);
-            }
-            // ShowOff's ToggleQuestMessages 0: no quest line is shown (`UiRequests::quest_messages_off`).
-            ScriptEffect::Quest(n) if rt.game.ui.quest_messages_off => info!("quest message dropped (ToggleQuestMessages 0): {}", crate::quest_messages::describe(&n)),
-            ScriptEffect::Quest(n) => {
-                info!("quest message: {}", crate::quest_messages::describe(&n));
-                quest_lines.push(n);
-            }
-            ScriptEffect::MessageBox(mut b) => {
-                // The player string codes in the text and the buttons (`fnv_game::text_codes`).
-                b.text = rt.game.expand_codes(&b.text);
-                b.buttons = b.buttons.iter().map(|t| rt.game.expand_codes(t)).collect();
-                if let Some(k) = bindings.as_deref() {
-                    b.text = crate::lockpick::help::expand_keys(&b.text, k);
-                }
-                hud.message_box(b)
-            }
-            ScriptEffect::UseFurniture(reference) => {
-                info!("script: the player uses furniture {reference:08X} (a script's Activate)");
-                sit.write(crate::furniture::UseFurniture { reference });
-            }
-            ScriptEffect::OpenTerminal(reference) => {
-                info!("script: terminal {reference:08X} opens (a script's Activate)");
-                terminals.write(crate::terminal::OpenTerminal { reference });
-            }
-        }
-    }
+    };
+    apply_tick_outcome(st, outcome, &play, &sim, *location, &mut hud, &mut corner, &mut quest_lines, &mut changed, &mut fades, &mut repose, &mut travel, &mut open, bindings.as_deref(), &mut screen, &mut sit, &mut terminals);
 }
 
 /// The control groups scripts turned off or on this frame reach the player's controls
@@ -2649,10 +2785,13 @@ fn log_event(data: &GameData, e: &Event) {
 }
 
 /// At exit: the trace's final line and a summary in the log.
-fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>) {
+fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>, mut sim: ResMut<SimState>) {
     if exit.read().next().is_none() {
         return;
     }
+    // A tick in flight is joined first: the summary and the trace's final line are the
+    // runtime's, and the worker has had the frame's render phase to finish it.
+    script.drain_pipeline(&mut sim);
     let st = &mut *script;
     if let (Some(log), Some(rt)) = (st.mod_log.as_mut(), st.rt.as_mut()) {
         crate::mod_log::finish(log, &mut rt.game);
@@ -2761,7 +2900,7 @@ impl ScriptState {
             choices_passed: None,
             activate_pick: None,
         };
-        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, pending_game: None, held: false, mod_log: None }
+        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, pending_game: None, held: false, mod_log: None, pipeline: None, pending: None }
     }
 
     /// The player answered the open menu: it closes after this frame's scripts.

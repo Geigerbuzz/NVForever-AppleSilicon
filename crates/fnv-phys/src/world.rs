@@ -438,7 +438,7 @@ pub struct PhysWorld {
     pub(crate) materials: HashMap<ColliderHandle, Arc<[u32]>>,
     /// Contact shells (game units) of reference colliders that have one
     /// (`CollisionObject::shell` times the reference's scale).
-    shells: HashMap<ColliderHandle, f32>,
+    pub(crate) shells: HashMap<ColliderHandle, f32>,
     /// Colliders changed since the broad phase was last updated.
     dirty: bool,
     /// Which [`DirtyBy`] marked it since the last refresh or step (a bit each;
@@ -1187,6 +1187,23 @@ impl PhysWorld {
         Queries { world: self }
     }
 
+    /// A read-only copy of the colliders, bodies and broad phase for queries on another
+    /// thread (the script tick's ray caster; nvf-investigations 22 §2.5, §5.2).
+    ///
+    /// The broad phase is brought up to date first, so the copy answers as
+    /// [`PhysWorld::queries`] would now. Shapes are shared (`SharedShape` is an `Arc`) and
+    /// the bodies are not copied at all: the colliders keep their absolute poses, and the
+    /// few that were dynamic are listed for the filter. The copy is the collider records
+    /// and the BVH, not the geometry; at 1.2k colliders it costs about 0.2 ms (test
+    /// `publishing_a_scene_of_1200_colliders_is_cheap`). Writes a worker makes are returned
+    /// as operations for the owner to apply; a scene is never mutated after publication.
+    pub fn query_scene(&mut self) -> crate::scene::QueryScene {
+        self.update_queries();
+        let qp = self.w.query_pipeline_with_filter(QueryFilter::default());
+        let dynamic = self.w.colliders.iter().filter(|(_, c)| c.parent().is_some_and(|p| self.w.bodies[p].is_dynamic())).map(|(h, _)| h).collect();
+        crate::scene::QueryScene::new(self.k, qp.bvh.clone(), self.w.bodies.len(), self.w.colliders.clone(), dynamic, self.materials.clone(), self.shells.clone())
+    }
+
     pub(crate) fn mark_dirty(&mut self, by: DirtyBy) {
         self.dirty = true;
         self.dirty_by |= 1 << by as u8;
@@ -1363,13 +1380,6 @@ impl PhysWorld {
             _ => self.shells.get(&c).copied().unwrap_or(0.0),
         }
     }
-
-    /// Material code of triangle `triangle` of a triangle-mesh collider, or of a convex
-    /// collider (which has one).
-    pub(crate) fn material_of(&self, c: ColliderHandle, triangle: u32) -> Option<u32> {
-        let m = self.materials.get(&c)?;
-        m.get(triangle as usize).or(if m.len() == 1 { m.first() } else { None }).copied()
-    }
 }
 
 fn shape_name(t: ShapeType) -> String {
@@ -1458,23 +1468,40 @@ impl Filter {
         Filter { exclude: vec![key], ..Default::default() }
     }
 
-    fn accepts(&self, c: &Collider, bodies: &RigidBodySet) -> bool {
-        let Some(owner) = Owner::decode(c.user_data) else { return false };
+    /// The owner-side rules, shared by live worlds and [`crate::scene::QueryScene`].
+    fn accepts_owner(&self, c: &Collider) -> Option<Owner> {
+        let owner = Owner::decode(c.user_data)?;
         if self.no_terrain && matches!(owner, Owner::Terrain { .. }) {
-            return false;
-        }
-        if self.no_dynamic && c.parent().is_some_and(|b| bodies[b].is_dynamic()) {
-            return false;
+            return None;
         }
         if self.no_actors && matches!(owner, Owner::Character { .. } | Owner::Actor { .. }) {
-            return false;
+            return None;
         }
         if let Owner::Ref { layer, .. } | Owner::Actor { layer, .. } = owner {
             if self.exclude_layers.contains(layer) {
-                return false;
+                return None;
             }
         }
-        !self.exclude.contains(&owner.key())
+        if self.exclude.contains(&owner.key()) {
+            return None;
+        }
+        Some(owner)
+    }
+
+    pub(crate) fn accepts(&self, c: &Collider, bodies: &RigidBodySet) -> bool {
+        if self.accepts_owner(c).is_none() {
+            return false;
+        }
+        !self.no_dynamic || !c.parent().is_some_and(|b| bodies[b].is_dynamic())
+    }
+
+    /// [`Self::accepts`] for a scene whose bodies are not copied: `dynamic` holds the
+    /// colliders whose parent body was dynamic when the scene was published.
+    pub(crate) fn accepts_scene(&self, c: &Collider, handle: ColliderHandle, dynamic: &std::collections::HashSet<ColliderHandle>) -> bool {
+        if self.accepts_owner(c).is_none() {
+            return false;
+        }
+        !self.no_dynamic || !dynamic.contains(&handle)
     }
 }
 
@@ -1508,6 +1535,21 @@ pub struct Queries<'a> {
 }
 
 impl Queries<'_> {
+    /// The same query code a [`crate::scene::QueryScene`] runs, over the live world.
+    fn view(&self) -> crate::scene::SceneView<'_> {
+        let qp = self.world.w.query_pipeline_with_filter(QueryFilter::default());
+        crate::scene::SceneView {
+            k: self.world.k,
+            bvh: qp.bvh,
+            bodies: qp.bodies,
+            colliders: qp.colliders,
+            dispatcher: qp.dispatcher,
+            materials: &self.world.materials,
+            shells: &self.world.shells,
+            dynamic: None,
+        }
+    }
+
     /// The surface of the water a point is in or over ([`PhysWorld::water_surface_for`]).
     pub fn water_surface_for(&self, p: [f32; 3]) -> Option<f32> {
         self.world.water_surface_for(p)
@@ -1522,50 +1564,12 @@ impl Queries<'_> {
     /// First hit along the ray from `origin` in `direction` (normalised here) within
     /// `max_distance`. Activation targeting casts this from the eye along the view.
     pub fn ray(&self, origin: [f32; 3], direction: [f32; 3], max_distance: f32, filter: &Filter) -> Option<RayHit> {
-        let dir = vec3(direction).try_normalize()?;
-        let ray = Ray::new(vec3(origin) * self.world.k, dir);
-        let w = &self.world.w;
-        let (c, hit) = self.with_filter(filter, |f| {
-            let qp = w.query_pipeline_with_filter(f);
-            let found = first_hit(
-                qp.bvh,
-                max_distance * self.world.k,
-                |node, bound| node.cast_ray(&ray, bound),
-                // `bound` lets a candidate tied with the best so far through (`first_hit`).
-                |id, bound| qp.map_typed_part_at(id, |pose, part, _| part.cast_ray_and_get_normal(pose.expect("a collider has a pose"), &ray, bound, true).map(|h| (h.time_of_impact, h)))?,
-                |a, ha, b, hb| tie_key(qp.colliders, a).cmp(&tie_key(qp.colliders, b)).then_with(|| ha.normal.to_array().map(f32::to_bits).cmp(&hb.normal.to_array().map(f32::to_bits))).then(ha.subshape.cmp(&hb.subshape)).is_lt(),
-            )?;
-            Some((qp.colliders.get_unknown_gen(found.0)?.1, found.1))
-        })?;
-        Some(self.ray_hit(c, &ray, hit))
-    }
-
-    fn ray_hit(&self, c: ColliderHandle, ray: &Ray, hit: RayIntersection) -> RayHit {
-        let owner = Owner::decode(self.world.w.colliders[c].user_data).expect("every collider has an owner");
-        let k = self.world.k;
-        RayHit {
-            owner,
-            distance: hit.time_of_impact / k,
-            point: arr3(ray.point_at(hit.time_of_impact) / k),
-            normal: arr3(hit.normal),
-            material: self.world.material_of(c, hit.subshape),
-            shell: self.world.shell_of(c),
-        }
+        self.view().ray(origin, direction, max_distance, filter)
     }
 
     /// Every hit along the ray, nearest first (ties by owner).
     pub fn ray_all(&self, origin: [f32; 3], direction: [f32; 3], max_distance: f32, filter: &Filter) -> Vec<RayHit> {
-        let Some(dir) = vec3(direction).try_normalize() else { return Vec::new() };
-        let ray = Ray::new(vec3(origin) * self.world.k, dir);
-        let w = &self.world.w;
-        // Ties as in `ray` (`first_hit`): owner, segment, then the hit's normal and subshape.
-        let mut hits: Vec<(RayHit, u16, u32)> = self.with_filter(filter, |f| {
-            w.intersect_ray(ray, max_distance * self.world.k, true, f).map(|(c, co, hit)| (self.ray_hit(c, &ray, hit), Owner::segment(co.user_data), hit.subshape)).collect()
-        });
-        hits.sort_by(|(a, sa, ta), (b, sb, tb)| {
-            a.distance.total_cmp(&b.distance).then(a.owner.cmp(&b.owner)).then(sa.cmp(sb)).then_with(|| a.normal.map(f32::to_bits).cmp(&b.normal.map(f32::to_bits))).then(ta.cmp(tb))
-        });
-        hits.into_iter().map(|(h, ..)| h).collect()
+        self.view().ray_all(origin, direction, max_distance, filter)
     }
 
     /// Sweep a convex `shape` placed at `from` along `motion`; the first contact.
@@ -1660,7 +1664,7 @@ impl Queries<'_> {
 /// bound, so it can return a tie; nothing is collected or sorted, and `before` runs only on
 /// exact ties. A leaf `find_best` would have kept before is kept now, so answers without a
 /// tie are the same as parry's.
-fn first_hit<T>(
+pub(crate) fn first_hit<T>(
     bvh: &rapier3d::parry::partitioning::Bvh,
     max_cost: f32,
     node_cost: impl Fn(&rapier3d::parry::partitioning::BvhNode, f32) -> f32,
@@ -1686,7 +1690,7 @@ fn first_hit<T>(
 
 /// What breaks an exact tie first, after the time of impact: the collider's owner (form id,
 /// layer, part for an actor's capsule), then its segment ([`Owner::encode_segment`]).
-fn tie_key(colliders: &ColliderSet, id: u32) -> (Option<Owner>, u16) {
+pub(crate) fn tie_key(colliders: &ColliderSet, id: u32) -> (Option<Owner>, u16) {
     colliders.get_unknown_gen(id).map_or((None, 0), |(c, _)| (Owner::decode(c.user_data), Owner::segment(c.user_data)))
 }
 

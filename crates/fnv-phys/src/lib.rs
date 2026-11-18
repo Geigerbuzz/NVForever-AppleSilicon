@@ -48,6 +48,7 @@ pub mod placed;
 pub mod primitive;
 pub mod quarantine;
 pub mod ragdoll;
+pub mod scene;
 pub mod script;
 pub mod swim;
 pub mod terrain;
@@ -64,6 +65,7 @@ pub use layers::LayerSet;
 pub use ragdoll::{RagdollReport, RagdollStart};
 pub use placed::{ref_collision, ref_collision_with, ModelCollision, RefCollision, RefCollisionOptions};
 pub use quarantine::{QuarantineReport, Remedy};
+pub use scene::QueryScene;
 pub use swim::Stroke;
 pub use water::{PlacedWater, WaterArea};
 pub use world::{

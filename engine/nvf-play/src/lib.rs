@@ -142,6 +142,7 @@ pub mod settings_layout;
 pub mod settings_view;
 pub mod start_menu;
 pub mod sim;
+pub mod sim_thread;
 pub mod space;
 pub mod terminal;
 pub mod tiles;

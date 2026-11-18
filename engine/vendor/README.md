@@ -340,6 +340,30 @@ folder, or with `NVF_DLSS_PRELOAD=1`; `NVF_DLSS_PRELOAD=0` leaves out the files 
 (`engine/nvforever/src/upscaler.rs` `UpscalerStartup`, docs/design/dlss-upscaling.md, "Loaded
 whenever the files are there"). Every other run takes upstream's path. Drop it if wgpu-hal gains a way to pass the entry in.
 
+Window images on a thread of their own without frame generation (2026-11-18,
+`nvf-investigations/15-macos-boundary.md` §2, §5 item 2), in `src/view/window/`, each part
+marked by a comment starting `NVForever (2026-11-18)`:
+
+- `PresentOnThread`, a component on a window: `prepare_windows` gives it a stand-in instead of
+  taking a swapchain image, the same `StandIns` path `DeferredSwapchain` uses (frame generation's
+  component and this one now share it). `present_thread` starts one presenter thread per window
+  the first time a frame is handed over; after `render_system` has submitted the frame (and any
+  screenshot's copy into the stand-in) the thread takes the window's next image, copies the
+  stand-in into it with a 1:1 full-screen pass and presents it. The render thread therefore
+  never waits in `nextDrawable` (measured 3.9 ms of its 4.04 ms frame) and never holds
+  wgpu-core's device-wide `command_indices` write lock across a present (which excludes every
+  submit in the process). One image and one present per frame, in order, straight after the
+  submit: what is drawn and when it is shown are unchanged. A presenter that is behind costs a
+  frame, not the render thread (`Presenter::send` waits at most 10 ms before leaving one out);
+  one that cannot start or ends (a panic) hands its window back to the render-thread present and
+  logs one line, as frame generation's presenter does. An outdated or lost surface is marked
+  for `create_surfaces` as in the frame-generation path; the surface is never configured on the
+  thread.
+- On macOS by default; `NVF_PRESENT_THREAD=0` keeps the render thread's present. No other
+  platform takes it until it has been measured there. It does not depend on frame generation,
+  and a window with both components (only possible on a backend where frame generation runs)
+  is frame generation's.
+
 ## wgpu-hal 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 
 wgpu's Vulkan backend, for NVIDIA low latency (`VK_NV_low_latency2`,
@@ -378,6 +402,16 @@ variable is set, and leaves every other backend and the default path unchanged. 
 `objc2-metal` dependency enables its `objc2-core-foundation` feature for the two methods.
 It is a measurement aid: drop it, or keep it behind the variable, when GPU time is read
 another way.
+
+Metal drawable timeout (2026-11-18, `nvf-investigations/15-macos-boundary.md` §2, §6), in
+`src/metal/surface.rs`, marked `NVForever (2026-11-18)`: `configure` sets
+`CAMetalLayer.allowsNextDrawableTimeout` back to its default `true` (upstream 30.0.1 sets it
+`false`). With it `false`, a stalled compositor makes `nextDrawable` wait for the whole stall
+(400-430 ms measured in `prepare_windows`), and wgpu's own 1000 ms acquire timeout is ignored
+by the Metal backend. With it `true`, the layer gives up after its timeout and `nextDrawable`
+returns nil, which `acquire_texture` reports as `SurfaceError::Timeout`: one frame is dropped
+instead of a stall. A vsynced window still gets a drawable every refresh; off, a minimised or
+occluded window is already skipped by the occlusion check above it.
 ## wgpu-ffx 0.1.0 (MIT, the wgpu-ffx developers and Advanced Micro Devices)
 
 The FSR 3.1.4 upscaler (docs/design/fsr-upscaling.md) and, added here, FSR 3.1 frame

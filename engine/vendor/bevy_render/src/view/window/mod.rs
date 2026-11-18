@@ -19,6 +19,7 @@ use wgpu::{
     SurfaceConfiguration, SurfaceTargetUnsafe, TextureFormat, TextureUsages, TextureViewDescriptor,
 };
 
+mod present_thread;
 pub mod screenshot;
 
 use screenshot::ScreenshotPlugin;
@@ -53,14 +54,28 @@ impl Plugin for WindowRenderPlugin {
             render_app
                 // NVForever (2026-11-13): see `HoldSurfaceReconfigure`.
                 .init_resource::<HoldSurfaceReconfigure>()
+                // NVForever (2026-11-18): the windows whose images a thread of their own presents.
+                .init_resource::<present_thread::SurfacePresenters>()
                 .add_systems(ExtractSchedule, extract_windows.before(extract_cameras))
+                .add_systems(
+                    ExtractSchedule,
+                    present_thread::extract_present_on_thread.after(extract_windows),
+                )
                 .add_systems(
                     Render,
                     create_surfaces
                         .run_if(need_surface_configuration)
                         .before(prepare_windows),
                 )
-                .add_systems(Render, prepare_windows.in_set(RenderSystems::PrepareViews));
+                .add_systems(Render, prepare_windows.in_set(RenderSystems::PrepareViews))
+                // NVForever (2026-11-18): after `render_system`, which submits the frame and any
+                // screenshot's copy into the stand-in.
+                .add_systems(
+                    Render,
+                    present_thread::hand_to_presenter
+                        .in_set(RenderSystems::Render)
+                        .after(crate::renderer::render_system),
+                );
         }
     }
 }
@@ -149,18 +164,57 @@ fn timed_get_current_texture(surface: &wgpu::Surface<'static>) -> wgpu::CurrentS
 /// touching the surface; whoever set the component takes the images and presents them, through
 /// [`SurfaceData::shared`] (NVForever's frame generation does it on a thread of its own).
 #[derive(Component, Default)]
-pub struct DeferredSwapchain {
+pub struct DeferredSwapchain(StandIns);
+
+impl DeferredSwapchain {
+    /// This frame's stand-in (its view in the window's view format), when there is one.
+    pub fn stand_in(&self) -> Option<(&crate::render_resource::Texture, &TextureView)> {
+        self.0.stand_in()
+    }
+
+    /// NVForever (2026-11-09): [`DeferredSwapchain::stand_in`], once per frame drawn: `None`
+    /// until [`prepare_windows`] gives the window its next stand-in (a frame it passed the
+    /// window over has last frame's, which whoever presents has taken already).
+    pub fn take_stand_in(&self) -> Option<(&crate::render_resource::Texture, &TextureView)> {
+        self.0.take_stand_in()
+    }
+}
+
+/// NVForever (2026-11-18): a window whose images a thread of its own takes and presents: the
+/// [`DeferredSwapchain`] path without frame generation. [`prepare_windows`] gives the window a
+/// stand-in like a deferred window's; `present_thread::hand_to_presenter` hands each frame
+/// drawn to the window's presenter thread, which takes the next image from the surface, copies
+/// the stand-in into it and presents it. The render thread therefore neither waits for a
+/// drawable nor holds the device-wide `command_indices` write lock a present takes
+/// [documented: `wgpu-core-30.0.1/src/present.rs` 344-353]. One presenter per window, started
+/// the first frame it is handed one and ended with the component (a closed window, or the
+/// fallback when its thread fails). `NVF_PRESENT_THREAD=0` turns it off; other platforms keep
+/// the render thread's present.
+#[derive(Component, Default)]
+pub struct PresentOnThread(StandIns);
+
+impl PresentOnThread {
+    /// This frame's stand-in, once per frame drawn: `None` until [`prepare_windows`] gives the
+    /// window its next one.
+    pub(crate) fn take_stand_in(&self) -> Option<(&crate::render_resource::Texture, &TextureView)> {
+        self.0.take_stand_in()
+    }
+}
+
+/// How many stand-ins a [`DeferredSwapchain`] or a [`PresentOnThread`] uses in turn: the frame
+/// being drawn and two whose copy into the window may still be waiting.
+pub const STAND_INS: usize = 3;
+
+/// The stand-ins a window another thread presents is drawn into instead of the surface.
+#[derive(Default)]
+struct StandIns {
     stand_ins: [Option<StandIn>; STAND_INS],
     /// The stand-in this frame draws into.
     current: usize,
     /// NVForever (2026-11-09): [`prepare_windows`] gave the window a stand-in since
-    /// [`DeferredSwapchain::take_stand_in`] last took one.
+    /// `take_stand_in` last took one.
     fresh: core::sync::atomic::AtomicBool,
 }
-
-/// How many stand-ins a [`DeferredSwapchain`] uses in turn: the frame being drawn and two whose
-/// copy into the window may still be waiting.
-pub const STAND_INS: usize = 3;
 
 struct StandIn {
     texture: crate::render_resource::Texture,
@@ -170,16 +224,14 @@ struct StandIn {
     format: TextureFormat,
 }
 
-impl DeferredSwapchain {
+impl StandIns {
     /// This frame's stand-in (its view in the window's view format), when there is one.
-    pub fn stand_in(&self) -> Option<(&crate::render_resource::Texture, &TextureView)> {
+    fn stand_in(&self) -> Option<(&crate::render_resource::Texture, &TextureView)> {
         self.stand_ins[self.current].as_ref().map(|s| (&s.texture, &s.view))
     }
 
-    /// NVForever (2026-11-09): [`DeferredSwapchain::stand_in`], once per frame drawn: `None`
-    /// until [`prepare_windows`] gives the window its next stand-in (a frame it passed the
-    /// window over has last frame's, which whoever presents has taken already).
-    pub fn take_stand_in(&self) -> Option<(&crate::render_resource::Texture, &TextureView)> {
+    /// [`StandIns::stand_in`], once per frame drawn.
+    fn take_stand_in(&self) -> Option<(&crate::render_resource::Texture, &TextureView)> {
         self.fresh.swap(false, core::sync::atomic::Ordering::Relaxed).then(|| self.stand_in()).flatten()
     }
 
@@ -484,14 +536,20 @@ impl SurfaceData {
 ///   [`Backends::GL`](crate::settings::Backends::GL) with the `gles` feature enabled if your
 ///   GPU/drivers support `OpenGL 4.3` / `OpenGL ES 3.0` or later.
 pub fn prepare_windows(
-    mut windows: Query<(MainEntity, &mut ExtractedWindow, Option<&SurfaceData>, Option<&mut DeferredSwapchain>)>,
+    mut windows: Query<(
+        MainEntity,
+        &mut ExtractedWindow,
+        Option<&SurfaceData>,
+        Option<&mut DeferredSwapchain>,
+        Option<&mut PresentOnThread>,
+    )>,
     render_device: Res<RenderDevice>,
     sorted_cameras: Res<crate::camera::SortedCameras>,
     // NVForever (2026-11-13): an outdated surface is not configured here while this holds.
     hold: Option<Res<HoldSurfaceReconfigure>>,
     #[cfg(target_os = "linux")] render_instance: Res<RenderInstance>,
 ) {
-    for (main_entity, mut window, maybe_surface_data, deferred) in &mut windows {
+    for (main_entity, mut window, maybe_surface_data, mut deferred, mut on_thread) in &mut windows {
         // Skip acquiring a swap-chain texture for windows that no camera
         // targets. This avoids a wasted clear pass in
         // `handle_uncovered_swap_chains` that triggers a DMA-fence fd leak on
@@ -511,15 +569,21 @@ pub fn prepare_windows(
             continue;
         };
 
-        // NVForever (2026-11-08): the frame goes to a stand-in; another thread takes the image.
-        // An image Bevy still holds (taken before the window was deferred) is used and
-        // presented as usual for this one frame.
-        if let Some(mut deferred) = deferred {
+        // NVForever (2026-11-08, 2026-11-18): the frame goes to a stand-in; another thread takes
+        // the image. Frame generation's `DeferredSwapchain` first, then the normal path's
+        // `PresentOnThread`. An image Bevy still holds (taken before the window was deferred) is
+        // used and presented as usual for this one frame.
+        let stand_ins = match (deferred.as_deref_mut(), on_thread.as_deref_mut()) {
+            (Some(deferred), _) => Some(&mut deferred.0),
+            (None, Some(on_thread)) => Some(&mut on_thread.0),
+            (None, None) => None,
+        };
+        if let Some(stand_ins) = stand_ins {
             if window.swap_chain_texture.is_some() {
                 continue;
             }
             let format = surface_data.configuration.format;
-            let view = deferred.prepare(&render_device, surface_data.configuration.width, surface_data.configuration.height, format);
+            let view = stand_ins.prepare(&render_device, surface_data.configuration.width, surface_data.configuration.height, format);
             window.swap_chain_texture_view = Some(view);
             window.swap_chain_texture_view_format = Some(format.add_srgb_suffix());
             window.swap_chain_texture_format = Some(format);
