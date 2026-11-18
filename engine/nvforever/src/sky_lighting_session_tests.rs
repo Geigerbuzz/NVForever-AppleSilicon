@@ -28,6 +28,7 @@ pub(super) fn sky() -> SkyState {
         choices: Vec::new(), image_space: None, adapters: HashMap::new(), changed: true,
         script: None, pinned: false, regions: Vec::new(), source: None, placed: false, region_cell: None,
         clock_seen: false, sun_hour: None, rolled_for: None, pick: 0, rolls: 0,
+        transition_scale: 1.0,
         rng: DEFAULT_WEATHER_SEED, hour_index: None, live_globals: HashMap::new(),
         resume: None, flash: [0.0; 3], script_wind: None,
         moon_textures: Default::default(), lightning_request: false,
