@@ -187,16 +187,25 @@ impl Plugin for PipelinedRenderingPlugin {
                 let compute_task_pool = ComputeTaskPool::get();
                 loop {
                     // run a scope here to allow main world to use this thread while it's waiting for the render app
-                    let sent_app = compute_task_pool
-                        .scope(|s| {
-                            s.spawn(async { app_to_render_receiver.recv().await });
-                        })
-                        .pop();
+                    let sent_app = {
+                        // The render thread's own wait: if this grows, the renderer is
+                        // starved by the main thread, not the other way round.
+                        #[cfg(feature = "trace")]
+                        let _wait = bevy_log::info_span!("render.wait_for_app").entered();
+                        compute_task_pool
+                            .scope(|s| {
+                                s.spawn(async { app_to_render_receiver.recv().await });
+                            })
+                            .pop()
+                    };
                     let Some(Ok(mut render_app)) = sent_app else {
                         break;
                     };
 
                     {
+                        // The render thread's whole frame, beside `sub app`.
+                        #[cfg(feature = "trace")]
+                        let _frame = bevy_log::info_span!("render.frame").entered();
                         #[cfg(feature = "trace")]
                         let _sub_app_span =
                             bevy_log::info_span!("sub app", name = ?RenderApp).entered();
@@ -221,13 +230,21 @@ fn renderer_extract(app_world: &mut World, _world: &mut World) {
         world.resource_scope(|world, mut render_channels: Mut<RenderAppChannels>| {
             // we use a scope here to run any main thread tasks that the render world still needs to run
             // while we wait for the render world to be received.
-            if let Some(mut render_app) = ComputeTaskPool::get()
-                .scope_with_executor(true, Some(&*main_thread_executor.0), |s| {
-                    s.spawn(async { render_channels.recv().await });
-                })
-                .pop()
-                .unwrap()
-            {
+            let received = {
+                // The main thread's wait for the render thread to hand the world back. This is
+                // where a render-bound frame shows up, and it was invisible until now.
+                #[cfg(feature = "trace")]
+                let _wait = bevy_log::info_span!("extract.wait_for_render").entered();
+                ComputeTaskPool::get()
+                    .scope_with_executor(true, Some(&*main_thread_executor.0), |s| {
+                        s.spawn(async { render_channels.recv().await });
+                    })
+                    .pop()
+                    .unwrap()
+            };
+            if let Some(mut render_app) = received {
+                #[cfg(feature = "trace")]
+                let _run = bevy_log::info_span!("extract.run").entered();
                 render_app.extract(world);
 
                 render_channels.send_blocking(render_app);
