@@ -79,6 +79,35 @@ still require their captured node generation and actual subtree membership.
 This does not introduce Created reservations, attachment loading, persistent
 handles or a component-reincarnation counter.
 
+[hypothesis: engineering lifetime policy] A pending TRS write on a name that has
+never existed in a published model is bounded by model publications, not wall
+time (`nif_mirror::PendingHeld::tries`/`at`). A reference with no drawn root, or
+whose first model has not been pinned, waits forever: a model loaded later still
+honours the write. Once a root's `SceneIdentity.model` has been captured, each
+later publication of that model (one per entity-backed tree told) is one try; the
+entry is kept while `tries <= 2` and dropped on the next miss, so a name absent
+from two publications does not re-walk for the session. A structural edit
+(`Rename`, `Insert`, `Remove`, `Attach`, `AttachLight`) for the reference/view
+resets the tries and keeps missing names alive for eight further publications,
+covering a deferred command and a streamed `AttachModel`. A model replacement
+still drops the pending entry before it can bind the new root's namesake. Safety
+valves cap pending names at 64 per reference/view and 4096 in the session,
+evicting the oldest by their latest property order; they are not a lifetime rule.
+
+[hypothesis: engineering ownership policy] A reference drawn as a flat created
+item (`nvf_play::dropped`, no node entities) always keeps its TRS writes by name
+in `Memory::held`, whatever `SceneTarget` was captured; such a reference has no
+`RefVisual`/`ActorRig` root the pending table could ever bind. A held group with
+neither a flat item nor a drawn root is pruned after two frames, so a picked-up
+or despawned item's name holds do not outlive it while a one-frame transition
+does not lose them.
+
+[documented: repository source] `NodeInfo::bound` is told only for a model a
+script asked about with JohnnyGuitar's `GetNiBound` (`SceneMirror::want_bound`);
+before the first publication carrying that demand the answer is empty, as the
+tree-without-bounds contract already said. No other function reads `bound`, and
+this load order has no `GetNiBound` caller, so an unasked model pays nothing.
+
 [documented: repository source] `SceneMirror::set_tree` and `take_edits` retain
 the legacy host API. The renderer's drawn-flat file branch keeps its original
 name-held transforms and material/particle handlers. Its authored controls seed

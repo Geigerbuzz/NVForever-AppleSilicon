@@ -140,6 +140,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // [hypothesis].
         "getnibound" => {
             let Some(r) = on else { return Some(Ok(XVal::Array(0))) };
+            // Bounds are told with the tree only for a model a script asked about; the
+            // first answer is empty, as it was before the tree carried them.
+            g.scene.want_bound(r, crate::nif_blocks::ModelView::Reference);
             let block = text(args, 0);
             fn bound(g: &mut Game, r: FormId, n: &str) -> Option<[f32; 4]> {
                 crate::nif_blocks::node_and_children(g, r, n).and_then(|(n, _)| n.info.and_then(|i| i.bound))

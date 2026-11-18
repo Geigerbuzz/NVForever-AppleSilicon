@@ -342,6 +342,17 @@ Not run on a GPU yet (2026-11-12): built, and the engine's tests and clippy pass
 is the crates.io package as published (its `examples` are kept: the manifest names them).
 Drop it when wgpu lets a caller extend swapchain creation, or creates the swapchain with
 the structure itself.
+
+Measurement probes (2026-11-18, `engine/nvforever/src/profile.rs`, docs/spec-notes not
+needed): `src/metal/mod.rs` gains `metal::gpu_time`, on by `NVF_GPU_TIME=1`, which reads
+`MTLCommandBuffer.GPUStartTime`/`GPUEndTime` in each submitted command buffer's completion
+handler and accumulates real GPU busy nanoseconds and submit/untimed counts for the
+engine's `profile gpu-busy:` line. It needs no counter sample buffer and no wgpu feature
+(the timestamps are Metal's own host times), adds a completion handler only while the
+variable is set, and leaves every other backend and the default path unchanged. The
+`objc2-metal` dependency enables its `objc2-core-foundation` feature for the two methods.
+It is a measurement aid: drop it, or keep it behind the variable, when GPU time is read
+another way.
 ## wgpu-ffx 0.1.0 (MIT, the wgpu-ffx developers and Advanced Micro Devices)
 
 The FSR 3.1.4 upscaler (docs/design/fsr-upscaling.md) and, added here, FSR 3.1 frame

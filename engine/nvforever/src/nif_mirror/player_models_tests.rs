@@ -82,7 +82,7 @@ fn real_player_body_mirror_dispatch_and_held_edits_keep_rigs_separate() {
     // A populated third-person file cache must not become first-person metadata.
     memory.tables.insert("authored-third.nif".into(), [("SharedBone".into(), [0.25; 9])].into());
     memory.props.insert("authored-third.nif".into(), [("SharedBone".into(), (Some([4845.0, 128.0]), Some([19840.0, 7.0, 255.0])))].into());
-    memory.materials.insert((FormId::PLAYER_REF.0, ModelView::FirstPerson, "SharedBone".into()), [9.0; 9]);
+    memory.materials.entry((FormId::PLAYER_REF.0, ModelView::FirstPerson)).or_default().insert("SharedBone".into(), [9.0; 9]);
     app.insert_resource(TestMemory(memory)).insert_resource(TestGame(game))
         .insert_resource(nvf_play::control::PlayerControl::default())
         .add_systems(Update, produce);
@@ -115,7 +115,7 @@ fn real_player_body_mirror_dispatch_and_held_edits_keep_rigs_separate() {
         }),
     });
     app.update();
-    assert_eq!(app.world().resource::<TestMemory>().0.materials[&(FormId::PLAYER_REF.0, ModelView::FirstPerson, "SharedBone".into())], [9.0; 9], "unsupported first material edit is refused");
+    assert_eq!(app.world().resource::<TestMemory>().0.materials[&(FormId::PLAYER_REF.0, ModelView::FirstPerson)][&"SharedBone".to_string()], [9.0; 9], "unsupported first material edit is refused");
     app.insert_resource(crate::player_body::PlayerBody::synthetic_script_models(saved_third, None));
     app.update();
     assert_eq!(scale(&mut app, Some(2.0)), XVal::Num(0.0), "removed first rig never falls back");
@@ -815,4 +815,132 @@ fn material_edits_clone_and_update_the_plain_source_beneath_a_cloak() {
     let materials = app.world().resource::<Assets<NifMaterial>>();
     assert!(!materials.get(&private).unwrap().extension.refract);
     assert_eq!(materials.get(&private).unwrap().base.base_color.alpha(), 0.7);
+}
+
+/// A published reference for the lifetime controls below: a root and an `Anchor` child.
+fn drawn_reference(app: &mut App, reference: FormId) -> (Entity, Entity) {
+    let root = app.world_mut().spawn((Name::new("OwnedRoot"), Transform::IDENTITY, RefVisual(reference.0))).id();
+    let anchor = app.world_mut().spawn((Name::new("Anchor"), Transform::IDENTITY, ChildOf(root))).id();
+    // The first call only registers the watch, as an installed script's would.
+    assert_eq!(call_ref(app, reference, "getnifblockscale", &[XVal::Str("Anchor".into())]), XVal::Num(0.0));
+    app.update();
+    assert_eq!(call_ref(app, reference, "getnifblockscale", &[XVal::Str("Anchor".into())]), XVal::Num(1.0));
+    (root, anchor)
+}
+
+fn pending(app: &App, reference: FormId, name: &str) -> bool {
+    app.world().resource::<TestMemory>().0.pending_held.contains_key(&(reference.0, ModelView::Reference, name.into()))
+}
+
+#[test]
+fn cold_reference_keeps_its_hold_until_a_model_appears_a_hundred_frames_later() {
+    let (mut app, _files, _third, _first) = naming_fixture();
+    let reference = FormId(0x9A1);
+    call_ref(&mut app, reference, "setnifblockscale", &[XVal::Str("LateChild".into()), XVal::Num(6.0)]);
+    for _ in 0..100 {
+        app.update();
+    }
+    assert!(pending(&app, reference, "LateChild"), "a reference no model was published for keeps its cold hold");
+    let root = app.world_mut().spawn((Name::new("OwnedRoot"), Transform::IDENTITY, RefVisual(reference.0))).id();
+    let child = app.world_mut().spawn((Name::new("LateChild"), Transform::IDENTITY, ChildOf(root))).id();
+    app.update();
+    assert_eq!(app.world().get::<Transform>(child).unwrap().scale, Vec3::splat(6.0));
+    assert!(!pending(&app, reference, "LateChild"), "promotion replaces the pending name");
+}
+
+#[test]
+fn a_name_absent_from_a_published_model_expires_after_its_grace_publications() {
+    let (mut app, _files, _third, _first) = naming_fixture();
+    let reference = FormId(0x9A2);
+    drawn_reference(&mut app, reference);
+    call_ref(&mut app, reference, "setnifblockscale", &[XVal::Str("Absent".into()), XVal::Num(7.0)]);
+    app.update(); // the write's publish: the first test against the model, not a try
+    assert!(pending(&app, reference, "Absent"));
+    app.update(); // one publication tried
+    assert!(pending(&app, reference, "Absent"));
+    app.update(); // two publications tried
+    assert!(pending(&app, reference, "Absent"));
+    app.update(); // the next publication would repeat the same miss for the session
+    assert!(!pending(&app, reference, "Absent"), "a name absent from two publications is dropped");
+}
+
+#[test]
+fn a_deferred_insert_in_the_write_frame_keeps_the_hold() {
+    let (mut app, _files, _third, _first) = naming_fixture();
+    let reference = FormId(0x9A3);
+    let (_root, anchor) = drawn_reference(&mut app, reference);
+    assert_eq!(call_ref(&mut app, reference, "insertnode", &[XVal::Ref(reference.0), XVal::Num(1.0), XVal::Str("Anchor|Inserted".into())]), XVal::Num(1.0));
+    call_ref(&mut app, reference, "setnifblockscale", &[XVal::Str("Inserted".into()), XVal::Num(9.0)]);
+    app.update(); // the deferred Insert creates the node after this producer
+    assert!(pending(&app, reference, "Inserted"), "the Insert's own publication must not expire its node");
+    app.update();
+    let child = app.world().get::<Children>(anchor).unwrap().iter().find(|child| app.world().get::<Name>(*child).is_some_and(|name| name.as_str() == "Inserted")).unwrap();
+    assert_eq!(app.world().get::<Transform>(child).unwrap().scale, Vec3::splat(9.0));
+    assert!(!pending(&app, reference, "Inserted"));
+}
+
+#[test]
+fn an_attach_arriving_one_publication_later_keeps_the_hold() {
+    let (mut app, _files, _third, _first) = naming_fixture();
+    let reference = FormId(0x9A4);
+    let (_root, anchor) = drawn_reference(&mut app, reference);
+    app.world_mut().resource_mut::<TestGame>().0.scene.push_edit(SceneEdit::Attach {
+        r: reference, target: "Anchor".into(), model: "authored-flat.nif".into(),
+    });
+    call_ref(&mut app, reference, "setnifblockscale", &[XVal::Str("AttachedChild".into()), XVal::Num(5.0)]);
+    app.update(); // the attachment producer's nodes are deferred
+    assert!(pending(&app, reference, "AttachedChild"), "a structural attach keeps a missing name alive");
+    let child = app.world_mut().spawn((Name::new("AttachedChild"), Transform::IDENTITY, ChildOf(anchor))).id();
+    app.update();
+    assert_eq!(app.world().get::<Transform>(child).unwrap().scale, Vec3::splat(5.0));
+    assert!(!pending(&app, reference, "AttachedChild"));
+}
+
+#[test]
+fn a_replaced_model_does_not_inherit_a_pending_hold() {
+    let (mut app, _files, _third, _first) = naming_fixture();
+    let reference = FormId(0x9A5);
+    let (root, _anchor) = drawn_reference(&mut app, reference);
+    call_ref(&mut app, reference, "setnifblockscale", &[XVal::Str("Late".into()), XVal::Num(5.0)]);
+    app.update();
+    assert!(pending(&app, reference, "Late"));
+    app.world_mut().entity_mut(root).despawn();
+    let root = app.world_mut().spawn((Name::new("OwnedRoot"), Transform::IDENTITY, RefVisual(reference.0))).id();
+    let child = app.world_mut().spawn((Name::new("Late"), Transform::IDENTITY, ChildOf(root))).id();
+    app.update();
+    assert_eq!(app.world().get::<Transform>(child).unwrap().scale, Vec3::ONE, "a replacement model does not inherit a hold");
+    assert!(!pending(&app, reference, "Late"));
+}
+
+#[test]
+fn an_unchanged_walk_updates_in_place_and_a_rename_or_insert_rebuilds() {
+    let (mut app, _files, _third, _first) = naming_fixture();
+    let reference = FormId(0x9A6);
+    let (_root, child) = drawn_reference(&mut app, reference);
+    let key = (reference.0, ModelView::Reference);
+    {
+        let mem = app.world().resource::<TestMemory>();
+        assert_eq!(mem.0.rebuilds.get(&key).copied(), Some(1));
+        assert_eq!(mem.0.in_place.get(&key), None);
+    }
+    *app.world_mut().get_mut::<Transform>(child).unwrap() = Transform::from_xyz(7.0, 0.0, 0.0);
+    app.update();
+    {
+        let mem = app.world().resource::<TestMemory>();
+        assert_eq!(mem.0.in_place.get(&key).copied(), Some(1), "an unchanged walk is updated in place");
+        assert_eq!(mem.0.rebuilds.get(&key).copied(), Some(1));
+    }
+    assert_eq!(published(&mut app, reference, ModelView::Reference, "Anchor").unwrap().translation, [7.0, 0.0, 0.0]);
+    // The deferred Name edit is published over two frames, then the walk updates in place.
+    let before = app.world().resource::<TestMemory>().0.rebuilds.get(&key).copied().unwrap();
+    assert_eq!(call_ref(&mut app, reference, "renamenifblock", &[XVal::Str("Anchor".into()), XVal::Str("RenamedAnchor".into())]), XVal::Num(1.0));
+    app.update();
+    app.update();
+    let rebuilds = app.world().resource::<TestMemory>().0.rebuilds.get(&key).copied().unwrap();
+    assert!(rebuilds >= before + 2, "a Rename rebuilds the names: {before} -> {rebuilds}");
+    assert!(published(&mut app, reference, ModelView::Reference, "RenamedAnchor").is_some());
+    let before = app.world().resource::<TestMemory>().0.rebuilds.get(&key).copied().unwrap();
+    assert_eq!(call_ref(&mut app, reference, "insertnode", &[XVal::Ref(reference.0), XVal::Num(1.0), XVal::Str("RenamedAnchor|Inserted".into())]), XVal::Num(1.0));
+    app.update();
+    assert!(app.world().resource::<TestMemory>().0.rebuilds.get(&key).copied().unwrap() > before, "an Insert rebuilds");
 }

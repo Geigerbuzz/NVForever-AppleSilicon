@@ -160,6 +160,9 @@ pub struct SceneMirror {
     /// reference and lower-case name, and what the engine told of them.
     vert_wanted: HashSet<(FormId, String)>,
     verts: HashMap<(FormId, String), Vec<[f32; 3]>>,
+    /// The models whose nodes' bounds a script asked for (JohnnyGuitar's GetNiBound).
+    /// The engine computes them only for these, rather than for every node every frame.
+    bound_wanted: HashSet<(FormId, ModelView)>,
     /// The alpha and stencil property values scripts set (JohnnyGuitar's
     /// Set…PropertyValue), laid over each tree the engine tells: reference, node, alpha
     /// (else stencil), item, value.
@@ -233,6 +236,57 @@ impl SceneMirror {
         let view = self.resolve_view(r, view);
         self.set_tree_for(r, view, nodes);
         self.identified.insert((r, view), Some(model));
+    }
+
+    /// The model token of an identified publication (the backend's root entity bits), when
+    /// the engine has published one.
+    pub fn identified_model_for(&self, r: FormId, view: ModelView) -> Option<u64> {
+        let view = self.resolve_view(r, view);
+        self.identified.get(&(r, view)).copied().flatten()
+    }
+
+    /// Update an entity-backed publication in place. The caller guarantees the published
+    /// node list is unchanged (`len` nodes, same names, parents and order), so names and
+    /// the per-node `Box<NodeInfo>` stay where they are. The scripts' alpha and stencil
+    /// values are laid over the update as `set_tree_for` does on a fresh tree. False when
+    /// no tree of that length is published; the caller then publishes a fresh one.
+    pub fn update_identified_model_for(
+        &mut self,
+        r: FormId,
+        view: ModelView,
+        model: u64,
+        len: usize,
+        update: impl FnOnce(&mut [SceneNode]),
+    ) -> bool {
+        let view = self.resolve_view(r, view);
+        if self.trees.get(&(r, view)).is_none_or(|tree| tree.len() != len) {
+            return false;
+        }
+        let nodes = self.trees.get_mut(&(r, view)).expect("checked tree");
+        update(nodes);
+        for (pr, pv, node, alpha, item, v) in &self.prop_sets {
+            if *pr == r && *pv == view {
+                if let Some(i) = find(nodes, node) {
+                    lay_prop(&mut nodes[i], *alpha, *item, *v);
+                }
+            }
+        }
+        self.identified.insert((r, view), Some(model));
+        true
+    }
+
+    /// This model's `GetNiBound` values are wanted: the engine computes node bounds for it
+    /// with the tree from now on. Gated like the vertices, because no other function reads
+    /// `NodeInfo::bound`; a model never asked for pays nothing.
+    pub fn want_bound(&mut self, r: FormId, view: ModelView) {
+        let view = self.resolve_view(r, view);
+        self.bound_wanted.insert((r, view));
+    }
+
+    /// Whether a script asked for this model's node bounds (GetNiBound).
+    pub fn bounds_wanted(&self, r: FormId, view: ModelView) -> bool {
+        let view = self.resolve_view(r, view);
+        self.bound_wanted.contains(&(r, view))
     }
 
     /// A shape's alpha (`alpha`) or stencil property value for the session's reads,
@@ -876,4 +930,70 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         _ => return None,
     };
     Some(Ok(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const R: FormId = FormId(0x501);
+
+    fn tree(name: &str) -> Vec<SceneNode> {
+        let node = |name: &str, parent, translation| SceneNode {
+            name: name.into(), parent, translation, rotation: [0.0; 3], scale: 1.0,
+            flags: 0, material: None, info: Some(Box::new(NodeInfo::default())),
+        };
+        let mut nodes = vec![node(name, None, [0.0; 3]), node("Bone", Some(0), [1.0, 2.0, 3.0])];
+        nodes[1].info.as_deref_mut().unwrap().alpha = Some([1.0, 2.0]);
+        for (i, node) in nodes.iter_mut().enumerate() {
+            node.info.as_deref_mut().unwrap().identity = Some(SceneIdentity { model: 7, node: 8 + i as u64 });
+        }
+        nodes
+    }
+
+    fn pointers(mirror: &SceneMirror, r: FormId) -> Vec<(usize, *const NodeInfo)> {
+        mirror.trees[&(r, ModelView::Reference)].iter()
+            .map(|n| (n.name.as_ptr() as usize, n.info.as_deref().expect("node info") as *const NodeInfo))
+            .collect()
+    }
+
+    #[test]
+    fn in_place_update_keeps_the_names_and_node_info_boxes() {
+        let mut mirror = SceneMirror::default();
+        mirror.set_identified_model_for(R, ModelView::Reference, 7, tree("Root"));
+        let before = pointers(&mirror, R);
+        assert!(mirror.update_identified_model_for(R, ModelView::Reference, 7, 2, |nodes| {
+            nodes[1].translation = [4.0, 5.0, 6.0];
+            nodes[1].info.as_deref_mut().unwrap().stencil = Some([9.0, 1.0, 2.0]);
+        }));
+        assert_eq!(pointers(&mirror, R), before, "names and NodeInfo boxes stay where they are");
+        let bone = &mirror.trees[&(R, ModelView::Reference)][1];
+        assert_eq!((bone.name.as_str(), bone.translation), ("Bone", [4.0, 5.0, 6.0]));
+        assert_eq!(bone.info.as_deref().unwrap().stencil, Some([9.0, 1.0, 2.0]));
+        assert_eq!(mirror.identified_model_for(R, ModelView::Reference), Some(7));
+    }
+
+    #[test]
+    fn in_place_update_reapplies_the_scripts_alpha_and_stencil_values() {
+        let mut mirror = SceneMirror::default();
+        mirror.set_identified_model_for(R, ModelView::Reference, 7, tree("Root"));
+        assert!(mirror.set_prop(R, "Bone", true, 1, 3.0));
+        assert!(mirror.update_identified_model_for(R, ModelView::Reference, 7, 2, |nodes| {
+            nodes[1].info.as_deref_mut().unwrap().alpha = Some([0.0, 0.0]);
+        }));
+        assert_eq!(mirror.trees[&(R, ModelView::Reference)][1].info.as_deref().unwrap().alpha, Some([0.0, 3.0]),
+            "an in-place update must not revert a script's property value");
+    }
+
+    #[test]
+    fn a_fresh_publication_replaces_the_previous_tree() {
+        let mut mirror = SceneMirror::default();
+        mirror.set_identified_model_for(R, ModelView::Reference, 7, tree("Root"));
+        let before = pointers(&mirror, R);
+        mirror.set_identified_model_for(R, ModelView::Reference, 7, tree("Renamed"));
+        let after = pointers(&mirror, R);
+        assert_ne!(before, after, "a fresh publication owns new names and NodeInfo boxes");
+        assert_eq!(mirror.trees[&(R, ModelView::Reference)][0].name, "Renamed");
+        assert_eq!(mirror.identified_model_for(R, ModelView::Reference), Some(7));
+    }
 }

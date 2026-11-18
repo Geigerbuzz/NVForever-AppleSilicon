@@ -462,6 +462,8 @@ features = [
     "MTLAccelerationStructureTypes",
     "MTLAccelerationStructureCommandEncoder",
     "MTLResidencySet",
+    # NVF measurement: MTLCommandBuffer.GPUStartTime/GPUEndTime (metal::gpu_time).
+    "objc2-core-foundation",
 ]
 optional = true
 default-features = false

@@ -48,6 +48,14 @@
 //! A replacement counts one actor, even if both its armour and weapon change. Failed
 //! appearance resolutions and unchanged outfits do not count [design].
 //!
+//! `NVF_GPU_TIME=1` adds a window line `profile gpu-busy: <ms> ms a frame over <n>
+//! submits; <u> submits without timestamps; <f> frames`, from the submitted Metal command
+//! buffers' own `GPUStartTime`/`GPUEndTime` (the vendored wgpu-hal probe
+//! `metal::gpu_time`; no counter buffer, no wgpu timestamp feature, no encoder-boundary
+//! writes). It is measured on the GPU's clock after completion, not a CPU estimate. With
+//! `NVF_PLAY_TEST_PROFILE` unset it logs every [`GPU_BUSY_SECONDS`] instead of per span
+//! window. Non-Metal targets log nothing.
+//!
 //! `NVF_PLAY_TEST_PROFILE_COUNTS=1` (a measuring aid of its own, with or without the
 //! span profile): every window (`NVF_PLAY_TEST_PROFILE`'s seconds when that is set, else
 //! [`COUNTS_SECONDS`]) two lines of counts, for attributing what the spans time:
@@ -312,6 +320,34 @@ pub fn short_name(full: &str) -> String {
     s
 }
 
+/// The window of [`report_gpu_busy`] when no span profile asks for its own window.
+#[cfg(target_os = "macos")]
+const GPU_BUSY_SECONDS: f32 = 5.0;
+
+/// `profile gpu-busy:`: the GPU's own busy time per frame over a window, and the submits
+/// whose command buffers reported no timestamps (explicitly, not silently dropped).
+#[cfg(target_os = "macos")]
+fn gpu_busy_line(busy_ns: u64, submits: u64, untimed: u64, frames: u32) -> String {
+    format!(
+        "profile gpu-busy: {:.2} ms a frame over {submits} submits; {untimed} submits without timestamps; {frames} frames",
+        busy_ns as f64 / 1e6 / f64::from(frames.max(1))
+    )
+}
+
+/// `profile gpu-busy:` every [`GPU_BUSY_SECONDS`] when `NVF_GPU_TIME=1` and no span
+/// profile owns a window. The profile's `report` logs it on its own window otherwise.
+#[cfg(target_os = "macos")]
+fn report_gpu_busy(time: Res<Time<Real>>, mut w: Local<(f32, u32)>) {
+    w.0 += time.delta_secs();
+    w.1 += 1;
+    if w.0 < GPU_BUSY_SECONDS {
+        return;
+    }
+    let (busy_ns, submits, untimed) = wgpu::hal::metal::gpu_time::take();
+    info!("{}", gpu_busy_line(busy_ns, submits, untimed, w.1));
+    *w = (0.0, 0);
+}
+
 pub struct ProfilePlugin;
 
 impl Plugin for ProfilePlugin {
@@ -327,7 +363,15 @@ impl Plugin for ProfilePlugin {
             fnv_ai::apart::probe::enable();
             app.add_systems(Last, report_counts);
         }
-        let Some(every) = interval() else { return };
+        let every = interval();
+        // The GPU-busy probe is its own measuring aid: without a span profile it still
+        // reports, on a fixed window (the profile's `report` logs it otherwise).
+        #[cfg(target_os = "macos")]
+        if every.is_none() && wgpu::hal::metal::gpu_time::enabled() {
+            info!("test aid NVF_GPU_TIME: GPU busy time every {GPU_BUSY_SECONDS} s");
+            app.add_systems(Last, report_gpu_busy);
+        }
+        let Some(every) = every else { return };
         info!("test aid NVF_PLAY_TEST_PROFILE: a span profile every {every} s");
         // GPU time per render pass (timestamp queries, Vulkan and DX12): `profile gpu:`.
         crate::graphics::ensure_render_diagnostics(app);
@@ -930,6 +974,13 @@ fn report(
         let listed: Vec<String> = gpu.iter().take(if std::env::var_os("NVF_PLAY_TEST_PROFILE_ENCODERS").is_some() { 80 } else { 16 }).map(|(k, ms)| format!("{k} {ms:.2}")).collect();
         info!("profile gpu: ms a frame: {}", listed.join(", "));
     }
+    // The GPU's own busy time, independent of Bevy's pass timestamps (which this device
+    // cannot write): `MTLCommandBuffer.GPUStartTime`/`GPUEndTime`, summed over submits.
+    #[cfg(target_os = "macos")]
+    if wgpu::hal::metal::gpu_time::enabled() {
+        let (busy_ns, submits, untimed) = wgpu::hal::metal::gpu_time::take();
+        info!("{}", gpu_busy_line(busy_ns, submits, untimed, w.frames));
+    }
     *w = ProfileWindow { every: w.every, cpu_at: cpu, reports: w.reports.wrapping_add(1), ..default() };
 }
 
@@ -1081,6 +1132,19 @@ pub(crate) fn process_cpu_secs() -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn gpu_busy_line_divides_by_frames_and_names_untimed_submits() {
+        assert_eq!(
+            gpu_busy_line(738_100_000, 110, 0, 55),
+            "profile gpu-busy: 13.42 ms a frame over 110 submits; 0 submits without timestamps; 55 frames"
+        );
+        assert_eq!(
+            gpu_busy_line(1_000_000, 2, 2, 0),
+            "profile gpu-busy: 1.00 ms a frame over 2 submits; 2 submits without timestamps; 0 frames"
+        );
+    }
 
     #[test]
     fn particles_line_gives_per_frame_counts() {

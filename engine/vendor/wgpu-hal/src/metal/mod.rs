@@ -58,6 +58,87 @@ use objc2_metal::{
 use objc2_quartz_core::CAMetalLayer;
 use parking_lot::{Condvar, Mutex, RwLock};
 
+/// NVF measurement aid, not part of wgpu's API: real GPU busy time per submitted command
+/// buffer from `MTLCommandBuffer.GPUStartTime`/`GPUEndTime`, which Metal exposes without a
+/// counter sample buffer or a wgpu feature and which are valid in the completion handler.
+/// `NVF_GPU_TIME=1` turns it on; with it off a submit pays one cached env-var check.
+/// The numbers are the GPU's own start/end wall times (host seconds), summed over the
+/// command buffers of a `Queue::submit`; a submit none of whose buffers reported both is
+/// counted as untimed. The in-engine profile reads [`take`] once per window.
+pub mod gpu_time {
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    use std::sync::OnceLock;
+
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    static BUSY_NS: AtomicU64 = AtomicU64::new(0);
+    static SUBMITS: AtomicU64 = AtomicU64::new(0);
+    static UNTIMED: AtomicU64 = AtomicU64::new(0);
+
+    /// Whether `NVF_GPU_TIME` asked for the probe (`1`; `0` or empty leaves it off).
+    pub fn enabled() -> bool {
+        *ENABLED.get_or_init(|| {
+            std::env::var("NVF_GPU_TIME").is_ok_and(|v| {
+                let v = v.trim();
+                !v.is_empty() && v != "0"
+            })
+        })
+    }
+
+    fn add_submit(busy_ns: u64, untimed: u64) {
+        BUSY_NS.fetch_add(busy_ns, Ordering::Relaxed);
+        SUBMITS.fetch_add(1, Ordering::Relaxed);
+        UNTIMED.fetch_add(untimed, Ordering::Relaxed);
+    }
+
+    /// The completed submits since the last call: busy nanoseconds (the sum of each
+    /// buffer's `GPUEndTime - GPUStartTime`), the number of `Queue::submit` calls, and how
+    /// many of those had no timestamp at all.
+    pub fn take() -> (u64, u64, u64) {
+        (
+            BUSY_NS.swap(0, Ordering::AcqRel),
+            SUBMITS.swap(0, Ordering::AcqRel),
+            UNTIMED.swap(0, Ordering::AcqRel),
+        )
+    }
+
+    /// One `Queue::submit`'s command buffers: their completion handlers fill it and the
+    /// last one publishes the submit's busy time.
+    pub(crate) struct SubmitTimes {
+        busy_ns: AtomicU64,
+        timed: AtomicU32,
+        missing: AtomicU32,
+        remaining: AtomicU32,
+    }
+
+    impl SubmitTimes {
+        pub(crate) fn new(command_buffers: u32) -> Arc<Self> {
+            Arc::new(Self {
+                busy_ns: AtomicU64::new(0),
+                timed: AtomicU32::new(0),
+                missing: AtomicU32::new(0),
+                remaining: AtomicU32::new(command_buffers),
+            })
+        }
+
+        /// A command buffer's completion: its GPU window in host seconds.
+        pub(crate) fn command_buffer_done(&self, start: f64, end: f64) {
+            if start > 0.0 && end > start {
+                // Host seconds at microsecond resolution; f64 -> ns is exact enough here.
+                self.busy_ns.fetch_add(((end - start) * 1e9) as u64, Ordering::Relaxed);
+                self.timed.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.missing.fetch_add(1, Ordering::Relaxed);
+            }
+            if self.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                let timed = self.timed.load(Ordering::Relaxed);
+                let missing = self.missing.load(Ordering::Relaxed);
+                add_submit(self.busy_ns.load(Ordering::Relaxed), u64::from(timed == 0 && missing > 0));
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Api;
 
@@ -780,6 +861,24 @@ impl crate::Queue for Queue {
                     None => Some(raw),
                 }
             };
+
+            // NVF measurement: the user command buffers' real GPU windows of this submit.
+            // The internal wait/signal buffers are not counted.
+            if gpu_time::enabled() && !command_buffers.is_empty() {
+                let times = gpu_time::SubmitTimes::new(command_buffers.len() as u32);
+                for cmd_buffer in command_buffers {
+                    let times = Arc::clone(&times);
+                    let block = block2::RcBlock::new(move |cb: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                        // Host seconds, valid once this command buffer completed.
+                        let (start, end) = unsafe {
+                            let cb = cb.as_ref();
+                            (cb.GPUStartTime(), cb.GPUEndTime())
+                        };
+                        times.command_buffer_done(start, end);
+                    });
+                    unsafe { cmd_buffer.raw.addCompletedHandler(block2::RcBlock::as_ptr(&block)) };
+                }
+            }
 
             for cmd_buffer in command_buffers {
                 cmd_buffer.raw.commit();
