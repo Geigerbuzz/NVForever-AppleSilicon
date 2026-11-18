@@ -56,10 +56,6 @@ struct Memory {
     props: HashMap<String, HashMap<String, Props>>,
     /// Each model's node tree as its file holds it, for items drawn as flat shapes.
     files: HashMap<String, Vec<FileNode>>,
-    /// The node/transform hash last published, per reference and view. A tree whose nodes
-    /// and transforms did not change is not rebuilt: the mirror rebuilt all ~100 watched
-    /// references every frame, the profile's `nif_mirror.tree`.
-    tree_hash: HashMap<(u32, ModelView), u64>,
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -469,7 +465,7 @@ fn mirror_game(
     (globals, boxes, mut particles, world): Extra,
     dropped: Dropped,
 ) {
-    let Memory { logged, held, bound_held, pending_held, edit_order, tables, materials, owned, attachment_materials, props, files, tree_hash } = mem;
+    let Memory { logged, held, bound_held, pending_held, edit_order, tables, materials, owned, attachment_materials, props, files } = mem;
     game.scene.use_separate_player_models();
     let _edits = bevy::log::info_span!("nif_mirror.edits").entered();
     let edits = game.scene.take_targeted_edits();
@@ -484,9 +480,6 @@ fn mirror_game(
             SceneEdit::ForModel { .. } => continue,
         };
         let view = concrete_view(r.0, view);
-        // An edit can change what the published tree says (a material, a name, a node), so
-        // the next build must not be skipped by the unchanged-transform hash.
-        tree_hash.remove(&(r.0, view));
         // File-only publications deliberately keep their original legacy contract:
         // transforms are remembered even when no RefVisual root can be resolved,
         // and non-transforms still reach the original name-based handlers below.
@@ -824,24 +817,6 @@ fn mirror_game(
                 .unwrap_or_default() };
             let _tree = bevy::log::info_span!("nif_mirror.tree").entered();
             let walked = walk(root, &nodes, &rig);
-            // Publish only when the nodes or their transforms changed: ~100 references are
-            // watched, most static, and rebuilding every tree every frame was the profile's
-            // `nif_mirror.tree`. Edits clear this hash, so nothing a script sets is skipped.
-            let mut tree_now = 0u64;
-            for &(e, _) in &walked {
-                tree_now ^= (e.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                if let Ok((_, t, ..)) = nodes.get(e) {
-                    for v in [t.translation.x, t.translation.y, t.translation.z,
-                              t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w,
-                              t.scale.x, t.scale.y, t.scale.z] {
-                        tree_now = tree_now.rotate_left(7) ^ (v.to_bits() as u64);
-                    }
-                }
-            }
-            if tree_hash.get(&(r.0, view)) == Some(&tree_now) {
-                continue;
-            }
-            tree_hash.insert((r.0, view), tree_now);
             let tree: Vec<SceneNode> = walked
                 .iter()
                 .enumerate()
