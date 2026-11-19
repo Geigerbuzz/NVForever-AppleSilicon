@@ -516,9 +516,16 @@ fn grab_cursor(
     // lockpicking menu hides the pointer over the lock (`crate::lockpick`).
     // The player's tweak hides it over a message box, worked with the keys then [design: docs/design/tweaks.md].
     // So does its other tweak over a conversation's choices.
+    let panel_open = panel.is_some();
     let message_box = tweaks.as_ref().is_some_and(|t| t.no_pointer_in_message_box) && panel.is_some_and(|p| p.view.is_some()) && window.focused && !driven;
     let message_box = message_box || (tweaks.as_ref().is_some_and(|t| t.no_pointer_in_dialogue) && talk.is_some_and(|t| t.view.is_some()) && window.focused && !driven);
     let visible = !grab && (wanted || driven || !window.focused || hud_cursor) && !over_lock.is_some_and(|o| o.0) && !message_box;
+    if std::env::var("NVF_INPUT_DEBUG").as_deref() == Ok("1") && input_debug_due() {
+        info!(
+            "input debug: focused={} grab={:?} wanted={} visible={} state={:?} playing={} driven={} boxed={} hud_cursor={} targeting={} panel={}",
+            window.focused, mode, wanted, visible, state.get(), playing, driven, boxed, hud_cursor, targeting, panel_open
+        );
+    }
     if cursor.grab_mode != mode || cursor.visible != visible {
         cursor.grab_mode = mode;
         cursor.visible = visible;
@@ -819,6 +826,23 @@ fn take_knockbacks(knocks: Option<MessageReader<crate::combat::Knockback>>, mut 
     }
 }
 
+/// `NVF_INPUT_DEBUG=1`: one input-diagnostic line a second, from the cursor and look systems.
+fn input_debug_due() -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let start = START.get_or_init(std::time::Instant::now);
+    let ms = start.elapsed().as_millis() as u64;
+    let last = LAST.load(Ordering::Relaxed);
+    if ms.saturating_sub(last) >= 1_000 {
+        LAST.store(ms, Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
+}
+
 /// How fast the Smooth Camera tweak's look catches up with the input, per second (ours)
 /// [design: docs/design/tweaks.md].
 const SMOOTH_LOOK_RATE: f32 = 8.0;
@@ -854,6 +878,12 @@ pub(crate) fn mouse_look(
     let grabbed = cursor.single().is_ok_and(|c| c.grab_mode != CursorGrabMode::None);
     let playing = *state.get() == PlayState::Playing || look.is_some_and(|l| l.0);
     let mouse_delta = mouse_guard.filter(motion.delta, grabbed && playing, dialogue);
+    if std::env::var("NVF_INPUT_DEBUG").as_deref() == Ok("1") && input_debug_due() {
+        info!(
+            "input debug: look state={:?} grabbed={} playing={} motion={:?} applied={:?}",
+            state.get(), grabbed, playing, motion.delta, mouse_delta
+        );
+    }
     // A zoomed conversation locks the view: the mouse moves only the cursor, even if the
     // capture has not caught up yet (`dialogue::sync_state` frees the pointer), and the
     // right stick does not turn it either [owner decision 2026-11-13, #2254;

@@ -396,7 +396,8 @@ pub fn menu_keys(
     clicks: Query<(&PointerState, &BoxButton), Changed<PointerState>>,
     hud: Res<ScriptHud>,
     mut panel: ResMut<MessagePanel>,
-    mut script: ResMut<ScriptState>,
+    script: Res<ScriptState>,
+    mut game_commands: ResMut<crate::game_command::GameCommands>,
     creator: Option<Res<crate::creator::CreatorData>>,
     (tile_click, tiles): (Option<ResMut<crate::tiles::input::MessageClick>>, Option<Res<crate::tiles::vanilla::TileMenus>>),
 ) {
@@ -415,7 +416,7 @@ pub fn menu_keys(
     }
     if code != MENU_MESSAGE {
         if enter || clicked.is_some() {
-            script.answer(None, if enter { "Enter" } else { "click" });
+            game_commands.answer(None, if enter { "Enter" } else { "click" });
         }
         return;
     }
@@ -436,7 +437,7 @@ pub fn menu_keys(
     // The perks' choice list: the n-th button (`Runtime::pick_activate_choice`).
     if script.rt.as_ref().is_some_and(|rt| rt.game.activate_menu.is_some()) {
         if let Some(p) = picked {
-            script.answer(Some(p as i32), "key");
+            game_commands.answer(Some(p as i32), "key");
         }
         return;
     }
@@ -446,10 +447,10 @@ pub fn menu_keys(
     let view = hud.box_view(front, &script);
     if view.buttons.is_empty() {
         if picked == Some(0) || keys.just_pressed(Space) {
-            script.answer(None, "OK");
+            game_commands.answer(None, "OK");
         }
     } else if let Some((i, _)) = picked.and_then(|p| view.shown().get(p).copied()) {
-        script.answer(Some(i as i32), "key");
+        game_commands.answer(Some(i as i32), "key");
     }
 }
 

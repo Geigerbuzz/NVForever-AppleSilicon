@@ -26,6 +26,11 @@ pub struct Compiled {
     pub raw: usize,
     /// [`ScriptUnit::key`], built once in [`Compiled::new`] (#1389).
     key: Arc<str>,
+    /// Each block body lowered to a flat instruction stream on its first run
+    /// ([`fnv_script::flat::FlatBody`]); `None` for a body the flattener does not cover
+    /// (the tree interpreter runs that one). Filled lazily so only blocks that run pay
+    /// for it, and cached: blocks never change (`source_compile` builds a new unit).
+    flat: Vec<OnceLock<Option<fnv_script::flat::FlatBody>>>,
 }
 
 impl Compiled {
@@ -39,7 +44,14 @@ impl Compiled {
     /// for #1389]. Such a change would have to build a new `Compiled`.
     pub fn new(unit: ScriptUnit, program: Program, raw: usize) -> Self {
         let key: Arc<str> = Arc::from(unit.key());
-        Compiled { unit, program, raw, key }
+        let flat = program.blocks.iter().map(|_| OnceLock::new()).collect();
+        Compiled { unit, program, raw, key, flat }
+    }
+
+    /// The flat stream of block `i`, made on first use ([`fnv_script::flat::FlatBody`]);
+    /// `None` when the body holds a construct it does not cover.
+    pub fn flat_block(&self, i: usize) -> Option<&fnv_script::flat::FlatBody> {
+        self.flat.get(i)?.get_or_init(|| fnv_script::flat::FlatBody::compile(&self.program.blocks[i].body)).as_ref()
     }
 
     /// `<plugin>|<owner label>` ([`ScriptUnit::key`]).

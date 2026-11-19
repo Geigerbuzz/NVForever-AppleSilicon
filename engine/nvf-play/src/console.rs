@@ -533,6 +533,7 @@ fn typing(
     mut aid: ResMut<ConsoleAid>,
     mut c: ResMut<Console>,
     mut script: Option<ResMut<ScriptState>>,
+    mut game_commands: ResMut<crate::game_command::GameCommands>,
     sim: Res<SimState>,
     mut travel: MessageWriter<crate::loading::TravelRequest>,
     mut next: ResMut<NextState<PlayState>>,
@@ -876,7 +877,9 @@ fn typing(
             _ => match script.as_deref_mut() {
                 Some(st) if st.rt.is_some() => {
                     let active_quest = pipboy.as_ref().and_then(|p| p.active_quest(st.rt.as_ref().map(|rt| &rt.game)));
-                    st.console.push(ConsoleCall { line, selected: c.selected, active_quest });
+                    // Applied at the start of the next tick (`crate::game_command`), where
+                    // the engine's console queue was drained.
+                    game_commands.console_line(line, c.selected, active_quest);
                 }
                 _ => c.print("Scripts are not running: only cls, tgm and coc work"),
             },

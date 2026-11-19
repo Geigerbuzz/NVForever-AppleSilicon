@@ -1304,6 +1304,27 @@ pub enum LineKind {
 /// See [`Game::ui_dialogue_hook`].
 pub type DialogueHook = Box<dyn for<'g> FnMut(&mut Game<'g>) + Send + Sync>;
 
+/// Bit in [`ActiveRef::blocks`]: the script has a `Begin GameMode` block.
+const GAME_MODE_BLOCK: u8 = 1;
+/// Bit in [`ActiveRef::blocks`]: the script has a `Begin MenuMode` block.
+const MENU_MODE_BLOCK: u8 = 2;
+/// Bit in [`ActiveRef::blocks`]: the script has an `OnOpen` or `OnClose` block (a door's).
+const DOOR_BLOCK: u8 = 4;
+
+/// One scripted reference of the per-frame walk ([`Game::active_ref_facts`]): its script
+/// and blocks, revalidated at use.
+#[derive(Debug, Clone, Copy)]
+struct ActiveRef {
+    reference: FormId,
+    /// The base [`Game::ref_script`] read when the facts were built.
+    base: Option<FormId>,
+    script: FormId,
+    /// [`GAME_MODE_BLOCK`], [`MENU_MODE_BLOCK`] and [`DOOR_BLOCK`] of `script`.
+    blocks: u8,
+    /// [`Game::script_serial`] when the facts were built.
+    serial: u64,
+}
+
 pub struct Game<'a> {
     pub data: &'a GameData,
     /// The script extender's strings and arrays by id (fnv_script::vm::ExtStore;
@@ -1689,6 +1710,16 @@ pub struct Game<'a> {
     pub loaded_cells: BTreeSet<FormId>,
     /// Scripted references a script moved (they may have left their authored cell).
     pub moved: BTreeSet<FormId>,
+    /// Per-frame blocks whose body is empty, skipped before the instance and coverage
+    /// work ([`Game::run_frame`]); said once in the exit summary. Not saved.
+    pub empty_frame_blocks: u64,
+    /// Bumped when a base form's script changes (`SetScript`/`RemoveScript`): the per-frame
+    /// walk's facts are stale when it moves ([`Game::fact_script`]). Not saved.
+    script_serial: u64,
+    /// The last frame's per-reference facts ([`Game::active_ref_facts`]), kept so a
+    /// reference whose script, base and actor flag did not change costs no `ref_script`
+    /// again. Not saved.
+    ref_cache: BTreeMap<FormId, ActiveRef>,
     /// References other than the player that a script put somewhere (MoveTo or a door) since the
     /// layer that moves actors last took them ([`Game::take_teleported`]): it has to
     /// start them again from where they are now. Not saved.
@@ -2615,6 +2646,9 @@ impl<'a> Game<'a> {
             form_lists: BTreeMap::new(),
             loaded_cells: BTreeSet::new(),
             moved: BTreeSet::new(),
+            empty_frame_blocks: 0,
+            script_serial: 0,
+            ref_cache: BTreeMap::new(),
             teleported: BTreeSet::new(),
             rotations: BTreeMap::new(),
             turned: BTreeSet::new(),
@@ -2990,6 +3024,12 @@ impl<'a> Game<'a> {
         self.base_script(base)
     }
 
+    /// A base form's script changed (`SetScript`/`RemoveScript`): the per-frame walk's
+    /// cached facts are stale ([`Game::fact_script`]).
+    pub(crate) fn note_script_change(&mut self) {
+        self.script_serial = self.script_serial.wrapping_add(1);
+    }
+
     /// The instance that `form.var` addresses: a quest's script or a reference's.
     pub fn instance_of(&self, form: FormId) -> Option<(InstKey, FormId)> {
         if let Some(q) = self.data.quests.get(&form) {
@@ -3125,7 +3165,18 @@ impl<'a> Game<'a> {
         self.nested(move |g| g.exec_at_here(unit, stmts, locals, ctx, resume))
     }
 
+    /// [`Game::exec_at`] over a block's flat stream ([`Compiled::flat_block`]); a run
+    /// that waits goes on from its tree place (the next run of that block uses the
+    /// tree).
+    fn exec_flat(&mut self, unit: &'a Compiled, stmts: &'a [Stmt], flat: &'a fnv_script::flat::FlatBody, locals: Locals, ctx: RunCtx) -> (bool, Option<(u32, fnv_script::vm::WaitPoint)>) {
+        self.nested(move |g| g.exec_body_here(unit, stmts, Some(flat), locals, ctx, None))
+    }
+
     fn exec_at_here(&mut self, unit: &'a Compiled, stmts: &'a [Stmt], locals: Locals, ctx: RunCtx, resume: Option<&[(usize, usize)]>) -> (bool, Option<(u32, fnv_script::vm::WaitPoint)>) {
+        self.exec_body_here(unit, stmts, None, locals, ctx, resume)
+    }
+
+    fn exec_body_here(&mut self, unit: &'a Compiled, stmts: &'a [Stmt], flat: Option<&'a fnv_script::flat::FlatBody>, locals: Locals, ctx: RunCtx, resume: Option<&[(usize, usize)]>) -> (bool, Option<(u32, fnv_script::vm::WaitPoint)>) {
         if self.depth >= MAX_DEPTH {
             self.emit(EventKind::ScriptError { unit: unit.key(), error: format!("nesting deeper than {MAX_DEPTH}") });
             return (false, None);
@@ -3137,9 +3188,12 @@ impl<'a> Game<'a> {
         let table = &data.table;
         let mut ex = Exec { game: self, unit, locals, ctx, seconds: None };
         let mut vm = Vm::new(table, &mut ex, opts);
-        let r = match resume {
-            Some(at) => vm.resume(stmts, at),
-            None => vm.run(stmts),
+        let r = match (resume, flat) {
+            // A waiting block goes on from its tree place, whether or not it has a flat
+            // stream: the place names the tree, and the tree walk runs from it.
+            (Some(at), _) => vm.resume(stmts, at),
+            (None, Some(flat)) => vm.run_flat(stmts, flat),
+            (None, None) => vm.run(stmts),
         };
         let wait = vm.take_wait();
         self.close_run();
@@ -3836,14 +3890,22 @@ impl<'a> Game<'a> {
             _ => None,
         };
         let before = std::mem::replace(&mut self.other.jip14.item_running, item);
-        let ran = self.run_blocks(key, script, event, subject, ctx, false);
+        let ran = self.run_blocks(key, script, event, subject, ctx, false, false);
         self.other.jip14.item_running = before;
         ran
     }
 
+    /// [`Game::run_event`] for a per-frame block whose answer nothing reads: an empty
+    /// body is skipped before the instance, coverage and local-variable work it could
+    /// not observe. `mark_run` (the run clock GetSecondsPassed reads) still runs, in the
+    /// caller.
+    pub(crate) fn run_frame(&mut self, key: InstKey, script: FormId, event: u16, subject: Option<Value>, ctx: RunCtx) -> bool {
+        self.run_blocks(key, script, event, subject, ctx, false, true)
+    }
+
     /// [`Game::run_event`]; with `coded_only`, only the blocks with a parameter run (the
     /// side menus' `Begin MenuMode 1007` and `1056`, [`Game::side_menu`]).
-    fn run_blocks(&mut self, key: InstKey, script: FormId, event: u16, subject: Option<Value>, ctx: RunCtx, coded_only: bool) -> bool {
+    fn run_blocks(&mut self, key: InstKey, script: FormId, event: u16, subject: Option<Value>, ctx: RunCtx, coded_only: bool, skip_empty: bool) -> bool {
         let data = self.data;
         let Some(unit) = data.script(script) else { return false };
         // SetScriptDisabled and SetScriptEventDisabled (`crate::nvse_jip10`).
@@ -3869,11 +3931,23 @@ impl<'a> Game<'a> {
                 }
                 resume = self.jip.waits.remove(&key).map(|w| w.at);
             }
+            // Nothing to observe in an empty body (no statement, so no GetSecondsPassed,
+            // variable, function or wait): skip what a run would set up around it.
+            if skip_empty && b.body.is_empty() {
+                self.empty_frame_blocks += 1;
+                ran = true;
+                continue;
+            }
             self.instance(key, Some(script));
             self.cover_block(|| unit.key(), i);
             ran = true;
             let outer = self.jip.wait_depth.replace(self.depth + 1);
-            let (returned, wait) = self.exec_at(unit, &b.body, Locals::Instance(key), ctx, resume.as_deref());
+            let (returned, wait) = match unit.flat_block(i) {
+                // A resumed run goes on from its tree place (`exec_flat` is not given the
+                // wait's path), so the first run of a waiting block uses the tree too.
+                Some(flat) if resume.is_none() => self.exec_flat(unit, &b.body, flat, Locals::Instance(key), ctx),
+                _ => self.exec_at(unit, &b.body, Locals::Instance(key), ctx, resume.as_deref()),
+            };
             self.jip.wait_depth = outer;
             // One waiting block per script: a new wait ends the old one [documented].
             if let Some((n, at)) = wait {
@@ -3978,10 +4052,18 @@ impl<'a> Game<'a> {
     /// changed since the last look runs the block (the player's activation, a script's
     /// SetOpenState, an NPC opening it on its way). The first look at a door only notes
     /// its state.
-    fn watch_doors(&mut self, refs: &[FormId]) {
+    fn watch_doors(&mut self, refs: &[ActiveRef]) {
         let data = self.data;
-        for &r in refs {
-            let Some(script) = self.ref_script(r) else { continue };
+        for f in refs {
+            // A changed base or a SetScript/RemoveScript can give the reference
+            // OnOpen/OnClose blocks the facts do not name: only a fresh reference is
+            // skipped on them.
+            let fresh = self.fact_script(f);
+            if f.blocks & DOOR_BLOCK == 0 && fresh.is_some() {
+                continue;
+            }
+            let r = f.reference;
+            let Some(script) = fresh.or_else(|| self.ref_script(r)) else { continue };
             let Some(unit) = data.script(script) else { continue };
             if !unit.has_block(event::ON_OPEN) && !unit.has_block(event::ON_CLOSE) {
                 continue;
@@ -4191,26 +4273,35 @@ impl<'a> Game<'a> {
             if !in_menu {
                 self.mark_run(key, Some(script));
             }
-            self.run_event(key, script, ev, subject, RunCtx { quest: Some(q), ..Default::default() });
+            self.run_frame(key, script, ev, subject, RunCtx { quest: Some(q), ..Default::default() });
         }
-        let active = if scripts { self.active_refs() } else { Vec::new() };
+        let active = if scripts { self.active_ref_facts() } else { Vec::new() };
         // Doors opened or closed since the last frame, by anyone (OnOpen, OnClose).
         self.watch_doors(&active);
-        for r in active {
+        let per_frame = if in_menu { MENU_MODE_BLOCK } else { GAME_MODE_BLOCK };
+        for f in &active {
             if held(self) {
                 break;
             }
+            let r = f.reference;
             // Not placed by the engine yet (`Game::scripts_held`).
             if self.scripts_held.contains(&r) {
                 continue;
             }
-            let Some(script) = self.ref_script(r) else { continue };
-            if self.data.script(script).is_some_and(|u| u.has_block(ev)) {
+            // The facts are revalidated at use: a script an earlier block changed, a new
+            // base or an actor's template pick goes back through `ref_script`.
+            let Some(script) = self.fact_script(f).or_else(|| self.ref_script(r)) else { continue };
+            let has = if script == f.script {
+                f.blocks & per_frame != 0
+            } else {
+                self.data.script(script).is_some_and(|u| u.has_block(ev))
+            };
+            if has {
                 let key = InstKey::Ref { reference: r };
                 if !in_menu {
                     self.mark_run(key, Some(script));
                 }
-                self.run_event(key, script, ev, subject, RunCtx { self_ref: Some(r), ..Default::default() });
+                self.run_frame(key, script, ev, subject, RunCtx { self_ref: Some(r), ..Default::default() });
             }
         }
         let holder = FormId::PLAYER_REF;
@@ -4302,14 +4393,14 @@ impl<'a> Game<'a> {
             if page {
                 self.mark_page_run(InstKey::Quest { quest: q }, Some(script));
             }
-            self.run_blocks(InstKey::Quest { quest: q }, script, event::MENU_MODE, subject, RunCtx { quest: Some(q), ..Default::default() }, !any);
+            self.run_blocks(InstKey::Quest { quest: q }, script, event::MENU_MODE, subject, RunCtx { quest: Some(q), ..Default::default() }, !any, true);
         }
         for r in self.active_refs() {
             let Some(script) = self.ref_script(r).filter(|s| wants(*s)) else { continue };
             if page {
                 self.mark_page_run(InstKey::Ref { reference: r }, Some(script));
             }
-            self.run_blocks(InstKey::Ref { reference: r }, script, event::MENU_MODE, subject, RunCtx { self_ref: Some(r), ..Default::default() }, !any);
+            self.run_blocks(InstKey::Ref { reference: r }, script, event::MENU_MODE, subject, RunCtx { self_ref: Some(r), ..Default::default() }, !any, true);
         }
     }
 
@@ -5215,6 +5306,74 @@ impl<'a> Game<'a> {
     fn active_refs(&self) -> Vec<FormId> {
         let _span = tracing::info_span!("script::active_refs").entered();
         self.scripted_refs_in(&self.loaded_cells)
+    }
+
+    /// The per-frame walk's dense list: every scripted reference that runs per-frame
+    /// blocks now, in FormID order, with its script and which of the four per-frame
+    /// blocks it has. Building it once a frame replaces the second `ref_script` and the
+    /// `has_block` scans the door watch and the GameMode loop each did per reference.
+    ///
+    /// The script is revalidated at use ([`Game::fact_script`]): a script changed by an
+    /// earlier block or a changed base goes back through [`Game::ref_script`], so a
+    /// reference never runs a block the tree walk would not have run.
+    fn active_ref_facts(&mut self) -> Vec<ActiveRef> {
+        let _span = tracing::info_span!("script::active_refs").entered();
+        let mut refs: Vec<FormId> = Vec::new();
+        for c in &self.loaded_cells {
+            if let Some(v) = self.data.scripted_by_cell.get(c) {
+                refs.extend_from_slice(v);
+            }
+        }
+        refs.extend(self.moved.iter().copied());
+        // FormID order, as the BTreeSet gave: the walk's order is observed.
+        refs.sort_unstable();
+        refs.dedup();
+        refs.retain(|&r| self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c)) && self.world.peek(r).is_none_or(|s| !s.deleted()));
+        let mut out = Vec::with_capacity(refs.len());
+        for reference in refs {
+            let base = self.base_of_ref_now(reference);
+            // A reference whose base and script overrides are the same as last frame
+            // keeps its facts.
+            let cached = self.ref_cache.get(&reference).copied().filter(|f| f.base == base && f.serial == self.script_serial);
+            let f = match cached {
+                Some(f) => f,
+                None => {
+                    let Some(script) = self.ref_script(reference) else { continue };
+                    let Some(unit) = self.data.script(script) else { continue };
+                    let mut blocks = 0u8;
+                    for b in &unit.program.blocks {
+                        match b.event {
+                            event::GAME_MODE => blocks |= GAME_MODE_BLOCK,
+                            event::MENU_MODE => blocks |= MENU_MODE_BLOCK,
+                            event::ON_OPEN | event::ON_CLOSE => blocks |= DOOR_BLOCK,
+                            _ => {}
+                        }
+                    }
+                    ActiveRef { reference, base, script, blocks, serial: self.script_serial }
+                }
+            };
+            self.ref_cache.insert(reference, f);
+            out.push(f);
+        }
+        out
+    }
+
+    /// The base `ref_script` reads for `r` now (a placed reference's, the player's own).
+    fn base_of_ref_now(&self, r: FormId) -> Option<FormId> {
+        match self.world.peek(r) {
+            Some(s) => Some(s.base),
+            None => self.world.placed.get(r).map(|p| p.base).or((r == FormId::PLAYER_REF).then_some(FormId::PLAYER_BASE)),
+        }
+    }
+
+    /// The script of `f` while nothing `ref_script` reads has changed since the facts
+    /// were built: the reference's base is the same and the script overrides are the
+    /// same. `None`: ask [`Game::ref_script`] again.
+    fn fact_script(&self, f: &ActiveRef) -> Option<FormId> {
+        if self.script_serial != f.serial || self.base_of_ref_now(f.reference) != f.base {
+            return None;
+        }
+        Some(f.script)
     }
 
     /// Scripted references now in `cells` and not deleted, disabled ones included, in

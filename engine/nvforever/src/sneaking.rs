@@ -28,7 +28,7 @@ use crate::limbs::ActorRig;
 use crate::locomotion::Locomotion;
 use bevy::prelude::*;
 use fnv_sim::FormId;
-use nvf_play::script::ScriptState;
+use nvf_play::game_view::GameView;
 
 pub struct SneakingPlugin;
 
@@ -49,11 +49,10 @@ struct SneakStats {
     no_clips: std::collections::BTreeSet<u32>,
 }
 
-fn crouch(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut Locomotion)>, mut stats: ResMut<SneakStats>) {
-    let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
+fn crouch(game_view: Option<Res<GameView>>, mut actors: Query<(&ActorRig, &mut Locomotion)>, mut stats: ResMut<SneakStats>) {
+    let Some(shown) = game_view.as_deref().and_then(|v| v.latest()) else { return };
     for (rig, mut lo) in &mut actors {
-        let id = FormId(rig.reference);
-        let want = game.sneaks(id);
+        let want = shown.actors.get(&rig.reference).is_some_and(|a| a.sneaks);
         if want == lo.sneaking {
             continue;
         }
@@ -63,9 +62,9 @@ fn crouch(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut L
             } else {
                 stats.stood += 1;
             }
-            info!("sneaking: {} {id} {}", game.data.name(id), if want { "crouches and sneaks" } else { "stands up" });
+            info!("sneaking: {} {:08X} {}", shown.data.name(FormId(rig.reference)), rig.reference, if want { "crouches and sneaks" } else { "stands up" });
         } else if want && stats.no_clips.insert(rig.reference) {
-            info!("sneaking: {} {id} is to sneak but has no sneaking clips: it stays upright", game.data.name(id));
+            info!("sneaking: {} {:08X} is to sneak but has no sneaking clips: it stays upright", shown.data.name(FormId(rig.reference)), rig.reference);
         }
     }
 }

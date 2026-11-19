@@ -41,11 +41,10 @@ use crate::locomotion::{Dying, Locomotion};
 use crate::weapons::WeaponHold;
 use bevy::prelude::*;
 use fnv_actor::weapon::{ClipFacts, EquipClip, Stage, StanceFacts, WeaponAnim};
-use fnv_sim::FormId;
 use nvf_assets::actor::{bind_clip, ActorCtx, ActorParts};
 use nvf_assets::anim_play::{BlendPlayer, BoundClip, Layer};
 use nvf_assets::model::ModelCtx;
-use nvf_play::script::ScriptState;
+use nvf_play::game_view::GameView;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -205,17 +204,17 @@ fn attach(
 
 /// Draw the stance of alerted creatures and of those warning the player, put it away when
 /// they are calm; log each change.
-fn alerted(script: Option<Res<ScriptState>>, mut q: Query<(&ActorRig, &mut CreatureStance, Option<&Name>), Without<Dying>>) {
-    let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
+fn alerted(game_view: Option<Res<GameView>>, mut q: Query<(&ActorRig, &mut CreatureStance, Option<&Name>), Without<Dying>>) {
+    let Some(shown) = game_view.as_deref().and_then(|v| v.latest()) else { return };
     for (rig, mut s, name) in &mut q {
-        let id = FormId(rig.reference);
+        let aware = shown.actors.get(&rig.reference);
         // As `detection.rs` names actors: the base's editor ID from the entity's name.
         let label = || format!("{} {:08X}", name.and_then(|n| n.as_str().split_whitespace().nth(2)).unwrap_or(""), rig.reference).trim().to_string();
         // Alerted or in a combat state (`Game::alert_stance`), not GetIsAlerted alone
         // (#2121): a fighting creature keeps its alerted stance.
-        let mode = if game.alert_stance(id) {
+        let mode = if aware.is_some_and(|a| a.alert_stance) {
             Mode::Alerted
-        } else if game.draws_weapon(id) {
+        } else if aware.is_some_and(|a| a.draws_weapon) {
             Mode::Warning
         } else {
             Mode::Calm

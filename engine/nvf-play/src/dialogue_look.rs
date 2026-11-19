@@ -44,7 +44,7 @@ use crate::dialogue_zoom::{DialogueZoom, ZoomSettings};
 use crate::pause::{MenuPause, Paused};
 use crate::phys::PhysState;
 use crate::player::{Player, MAX_PITCH};
-use crate::script::ScriptState;
+use crate::game_view::GameView;
 use crate::sim::SimState;
 use crate::PlaySet;
 use bevy::prelude::*;
@@ -343,7 +343,7 @@ fn face_speaker(
     settings: Res<LookSettings>,
     mode: Res<MenuPause>,
     paused: Res<Paused>,
-    script: Option<Res<ScriptState>>,
+    game_view: Option<Res<GameView>>,
     face: Res<SpeakerFace>,
     phys: Res<PhysState>,
     sim: Res<SimState>,
@@ -351,8 +351,8 @@ fn face_speaker(
     player: Option<ResMut<Player>>,
     zoom: Res<DialogueZoom>,
 ) {
-    let game = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
-    let Some((game, conv)) = game.and_then(|g| g.dialogue.as_ref().map(|c| (g, c))) else {
+    let from_view = game_view.as_deref().and_then(|v| v.latest());
+    let Some((shown, conv)) = from_view.and_then(|v| v.dialogue.as_ref().map(|c| (v, c))) else {
         if let Some(t) = view.talk.take().filter(|t| t.opened) {
             if let Some((error, locked)) = t.framing.filter(|_| t.elapsed >= FRAMING_LOG_SECONDS) {
                 info!("dialogue look: framing after {:.1} s: {} offset {:.3} degrees (locked={locked})", t.elapsed, t.name, error);
@@ -370,12 +370,12 @@ fn face_speaker(
     // speaking from elsewhere (`fnv_game::talking_activators`).
     let actor = conv.through.unwrap_or(conv.actor);
     if view.talk.as_ref().is_none_or(|t| t.actor != actor) {
-        view.talk = Some(Talk { actor, name: game.data.name(actor), opened: false, choosing: false, ease: None, elapsed: 0.0, framing: None });
+        view.talk = Some(Talk { actor, name: shown.data.name(actor), opened: false, choosing: false, ease: None, elapsed: 0.0, framing: None });
     }
     let talk = view.talk.as_mut().expect("set above");
     talk.elapsed += time.delta_secs();
     // The choices are on screen (not under a message box, which takes the keys first).
-    let choosing = conv.line.is_none() && !conv.choices.is_empty() && !crate::dialogue::held(game);
+    let choosing = conv.line.is_none() && conv.choices > 0 && shown.menu.menu.is_none();
     let volume = phys.world.actor_volume(actor.0).map(|v| (v.feet, v.height));
     let reference = sim.world.peek(actor).map(|s| s.pos).or_else(|| sim.refs.get(actor).map(|p| p.pos));
     let found = match conv.through {

@@ -31,10 +31,9 @@ use crate::limbs::ActorRig;
 use crate::weapons::{WeaponHold, WeaponMode};
 use bevy::prelude::*;
 use fnv_game::awareness::State;
-use fnv_game::package::flags;
 use fnv_sim::FormId;
 use nvf_play::player::EYE_HEIGHT;
-use nvf_play::script::ScriptState;
+use nvf_play::game_view::GameView;
 
 pub struct AlertPlugin;
 
@@ -58,30 +57,31 @@ const CHEST: f32 = 0.75;
 
 type Actors<'w> = (Entity, &'w ActorRig, Option<&'w mut WeaponHold>, Option<&'w LookOverride>, Option<&'w AlertLook>, Has<WeaponHidden>);
 
-fn show(mut commands: Commands, script: Option<Res<ScriptState>>, world: Option<Res<ActorWorld>>, mut actors: Query<Actors>) {
-    let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
+fn show(mut commands: Commands, game_view: Option<Res<GameView>>, world: Option<Res<ActorWorld>>, mut actors: Query<Actors>) {
+    let Some(shown) = game_view.as_deref().and_then(|v| v.latest()) else { return };
     let drawn_by_default = world.is_some_and(|w| w.weapon_mode == WeaponMode::Drawn);
     for (e, rig, hold, forced, ours, hidden) in &mut actors {
         let id = FormId(rig.reference);
+        let Some(aware) = shown.actors.get(&rig.reference) else { continue };
         if let Some(mut hold) = hold {
-            let fighting = game.awareness.state(id).in_combat();
-            let unequipped = !fighting && game.package_has(id, flags::WEAPONS_UNEQUIPPED);
-            let fleeing = fighting && game.awareness.tactics.flights.contains_key(&id);
-            let want = game.wants_weapon_out(id) || (drawn_by_default && !unequipped && !fleeing);
+            let fighting = aware.in_combat;
+            let unequipped = !fighting && aware.weapon_unequipped;
+            let fleeing = fighting && aware.fleeing;
+            let want = aware.wants_weapon_out || (drawn_by_default && !unequipped && !fleeing);
             if hold.test.is_none() && hold.drawn != want {
                 hold.drawn = want;
                 let why = if fleeing {
                     " (it flees)"
-                } else if game.active_weapon_use(id).is_some() {
+                } else if aware.weapon_use {
                     " (a weapon use)"
-                } else if !fighting && want != game.draws_weapon(id) {
+                } else if !fighting && want != aware.draws_weapon {
                     " (its package's flags)"
-                } else if !fighting && want && game.warning_to(id).is_some() {
+                } else if !fighting && want && aware.warns {
                     " (it warns the player)"
                 } else {
                     ""
                 };
-                info!("alert: {} {id} {} its weapon{why}", game.data.name(id), if want { "draws" } else { "holsters" });
+                info!("alert: {} {id} {} its weapon{why}", aware.name, if want { "draws" } else { "holsters" });
             }
             // Hidden while holstered under Weapons Unequipped; a creature's body weapon is
             // part of its body (its `Weapon` node carries body parts).
@@ -99,12 +99,11 @@ fn show(mut commands: Commands, script: Option<Res<ScriptState>>, world: Option<
                 }
             }
         }
-        let aware = game.awareness.get(id);
-        let look = aware.and_then(|a| match a.state {
-            State::Combat => a.combat_target().map(|(t, _)| if t == FormId::PLAYER_REF { LookAt::Player } else { LookAt::Actor(t.0) }),
-            State::Alert | State::Lost => a.search_alarm().map(|x| LookAt::Point([x.at[0], x.at[1], x.at[2] + EYE_HEIGHT * CHEST])),
+        let look = match aware.state {
+            State::Combat => aware.combat_target.map(|t| if t == FormId::PLAYER_REF.0 { LookAt::Player } else { LookAt::Actor(t) }),
+            State::Alert | State::Lost => aware.search_at.map(|at| LookAt::Point([at[0], at[1], at[2] + EYE_HEIGHT * CHEST])),
             State::Normal => None,
-        });
+        };
         // Our look is on unless something else has put its own in its place since.
         let active = ours.is_some_and(|o| forced.is_some_and(|f| f.0 == o.0));
         match look {

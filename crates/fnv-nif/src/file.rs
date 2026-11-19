@@ -65,6 +65,25 @@ impl NifFile {
                     c.bytes(size as usize)?;
                     blocks.push(RawBlock { type_name: header.block_type_name(i).unwrap_or_default(), range: start..c.pos });
                 }
+                let footer = Footer::parse(&mut c);
+                // The sizes always account for exactly the bytes up to the footer, and
+                // nothing follows it (docs/spec-notes/nif.md §2). A short last block size
+                // leaves bytes over: they are the block's, and the footer read from the
+                // short position lands in them (a count of 0 there is not a footer).
+                if footer.as_ref().is_ok_and(|_| c.remaining() == 0) {
+                    return Ok(NifFile { header, blocks, footer: footer.unwrap(), trailing: 0, header_len });
+                }
+                match split_by_decoding(data, &header, schema, header_len) {
+                    Some((blocks, footer, end)) => {
+                        tracing::warn!("NIF block sizes stop short of its footer; blocks split by decoding");
+                        let trailing = data.len() - (end + 4 + 4 * footer.roots.len());
+                        return Ok(NifFile { header, blocks, footer, trailing, header_len });
+                    }
+                    None => return match footer {
+                        Ok(footer) => Ok(NifFile { header, blocks, footer, trailing: c.remaining(), header_len }),
+                        Err(error) => Err(error),
+                    },
+                }
             }
             None => {
                 let schema = schema.ok_or_else(|| {
@@ -139,6 +158,48 @@ impl NifFile {
         out.extend_from_slice(&data[end..]);
         out
     }
+}
+
+/// Split blocks by decoding each one, and take the footer at the end of the file.
+///
+/// The fallback for a file whose block-size table is short (see [`NifFile::parse`]): the
+/// bytes after the declared last block belong to the blocks, so their real ends are what
+/// each type's fields consume. Every observed footer has one to five roots and nothing
+/// follows it (docs/spec-notes/nif.md §2); the split must end exactly where the footer
+/// starts.
+fn split_by_decoding(data: &[u8], header: &Header, schema: Option<&Schema>, header_len: usize) -> Option<(Vec<RawBlock>, Footer, usize)> {
+    let schema = schema?;
+    let n = header.num_blocks as usize;
+    for roots in 1..=5usize {
+        let footer_start = data.len().checked_sub(4 + 4 * roots)?;
+        if footer_start < header_len {
+            continue;
+        }
+        let mut fc = Cursor::new(&data[footer_start..]);
+        let Ok(footer) = Footer::parse(&mut fc) else { continue };
+        if footer.roots.len() != roots || !fc.is_empty() || footer.roots.iter().any(|&r| r < 0 || r as usize >= n) {
+            continue;
+        }
+        let mut c = Cursor::new(data);
+        c.pos = header_len;
+        let mut blocks = Vec::with_capacity(n);
+        let mut ok = true;
+        for i in 0..n {
+            let type_name = header.block_type_name(i).unwrap_or_default();
+            let start = c.pos;
+            let mut bc = Cursor::new(&data[start..]);
+            if decode_with(schema, header, &type_name, &mut bc).is_err() {
+                ok = false;
+                break;
+            }
+            c.pos = start + bc.pos;
+            blocks.push(RawBlock { type_name, range: start..c.pos });
+        }
+        if ok && c.pos == footer_start {
+            return Some((blocks, footer, footer_start));
+        }
+    }
+    None
 }
 
 enum DecodeFailure {

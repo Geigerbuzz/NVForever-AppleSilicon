@@ -17,7 +17,7 @@ use nvf_assets::actor::{ActorBone, ActorCtx, ActorParts};
 use nvf_assets::model::{ModelCtx, PreparedModel};
 use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::path::Path;
 
@@ -269,6 +269,15 @@ pub enum CellKey {
     Interior(u32),
 }
 
+/// A model that did not load, and the references drawn as error markers because of it.
+#[derive(Debug, Default, Clone)]
+pub struct FailedModel {
+    /// Placed reference FormIDs (a cell drawn again does not count twice).
+    pub refs: HashSet<u32>,
+    /// The loader's reason (`not in any archive`, the NIF parse error, …).
+    pub error: String,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct StreamStats {
     pub cells_loaded: usize,
@@ -278,6 +287,10 @@ pub struct StreamStats {
     pub refs_no_model: usize,
     /// References whose model failed to load, drawn as the game's error marker.
     pub refs_error_marker: usize,
+    /// Every model that failed to load in this run, by its normalised path: the error and
+    /// the placed references drawn with the error marker because of it. The exit's
+    /// summary lists them so no red marker is anonymous.
+    pub failed_models: BTreeMap<String, FailedModel>,
     /// TREE references (SpeedTree, generated or as billboards).
     pub refs_speedtree: usize,
     /// References drawn with their own node hierarchy, playing an Idle sequence.
@@ -799,6 +812,13 @@ pub fn report(mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models:
     if s.billboards > 0 {
         info!("world: {} placed billboard nodes turn to the camera ({} references)", s.billboards, s.refs_billboards);
     }
+    if !s.failed_models.is_empty() {
+        let references: usize = s.failed_models.values().map(|m| m.refs.len()).sum();
+        info!("world: {} models failed ({} references)", s.failed_models.len(), references);
+        for (path, failed) in &s.failed_models {
+            info!("world:   {path} ({} reference(s)): {}", failed.refs.len(), failed.error);
+        }
+    }
 }
 
 /// Behind a loading screen (`nvf_play::loading`) cells are loaded one after another for
@@ -1304,6 +1324,19 @@ fn spawn_placed_water(
     true
 }
 
+/// The loader's reason for `path`'s failure, from [`nvf_assets::ModelCache::failures`]:
+/// the entry `"{key}: {error}"` for its normalised path, or for its alternate-texture
+/// copy (`"{key}|swap…: {error}"`).
+fn model_failure(cache: &nvf_assets::ModelCache, key: &str) -> Option<String> {
+    cache.failures.iter().rev().find_map(|f| {
+        let rest = f.strip_prefix(key)?;
+        if let Some(error) = rest.strip_prefix(": ") {
+            return Some(error.to_string());
+        }
+        rest.split_once(": ").map(|(_, error)| error.to_string())
+    })
+}
+
 /// Draw a reference's model as children of `parent`, `rt` being the reference's
 /// transform in the parent's space: an exterior or interior cell, or the world root for
 /// imposters (`imposters.rs`).
@@ -1345,10 +1378,19 @@ pub fn spawn_model(
         stats.refs_no_model += 1;
         if spawn_error_marker(commands, parent, r, rt, models) {
             stats.refs_error_marker += 1;
+            // The loader's reason (`not in any archive`, the NIF parse error, …), and the
+            // run's list of failed models (reported at the exit).
+            let key = fnv_vfs::normalize(&path);
+            let error = model_failure(&models.cache, &key).unwrap_or_else(|| "reason not recorded".into());
+            let failed = stats.failed_models.entry(key.clone()).or_default();
+            failed.refs.insert(r);
+            if failed.error.is_empty() {
+                failed.error = error.clone();
+            }
             // Once per model: a broken mod can place hundreds of one missing model.
             static TOLD: std::sync::Mutex<Option<HashSet<String>>> = std::sync::Mutex::new(None);
-            if TOLD.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashSet::new).insert(path.clone()) {
-                info!("world: 0x{r:08X} {path}: its model did not load; drawn as the error marker (each reference of it)");
+            if TOLD.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashSet::new).insert(key) {
+                info!("world: 0x{r:08X} {path}: its model did not load ({error}); drawn as the error marker (each reference of it)");
             }
         }
         return;
@@ -1753,6 +1795,16 @@ mod tests {
         assert!((bevy_to_game(b) - g).length() < 1e-5);
         // Game up (z) is Bevy up (y).
         assert!((t.transform_point(Vec3::Z) - Vec3::Y).length() < 1e-5);
+    }
+
+    #[test]
+    fn a_model_failure_is_found_with_its_reason() {
+        let mut cache = nvf_assets::ModelCache::default();
+        cache.failures.push("meshes\\building\\a.nif: footer claims 65536 roots".into());
+        cache.failures.push("meshes\\building\\b.nif|swap1234: not in any archive".into());
+        assert_eq!(model_failure(&cache, "meshes\\building\\a.nif").as_deref(), Some("footer claims 65536 roots"));
+        assert_eq!(model_failure(&cache, "meshes\\building\\b.nif").as_deref(), Some("not in any archive"));
+        assert_eq!(model_failure(&cache, "meshes\\building\\a.nifextra"), None);
     }
 
     /// Issue #1753: with a menu's own `Camera3d` beside the main view's (and the water

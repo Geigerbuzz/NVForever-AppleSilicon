@@ -513,6 +513,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let before = g.base_script(b);
             if before.is_some() || set {
                 g.other.scripts.insert(b, new);
+                g.note_script_change();
             }
             XVal::Ref(before.map_or(0, |s| s.0))
         }

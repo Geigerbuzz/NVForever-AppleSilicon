@@ -68,11 +68,11 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 use fnv_actor::locomotion::Move;
 use fnv_sim::FormId;
-use nvf_play::combat::{is_dead, Combat};
+use nvf_play::combat::Combat;
 use nvf_play::dialogue_look::{smooth, wrap, LookSettings, SpeakerFace};
 use nvf_play::pause::{MenuPause, Paused};
 use nvf_play::player::Player;
-use nvf_play::script::ScriptState;
+use nvf_play::game_view::GameView;
 use nvf_play::sim::SimState;
 use nvf_play::{space, PlaySet};
 use std::collections::HashMap;
@@ -480,7 +480,7 @@ pub(crate) fn turn_speaker(
     settings: Res<LookSettings>,
     mode: Res<MenuPause>,
     paused: Res<Paused>,
-    script: Option<Res<ScriptState>>,
+    game_view: Option<Res<GameView>>,
     sim: Res<SimState>,
     player: Option<Res<Player>>,
     (combat, nav, residents): (Option<Res<Combat>>, Option<Res<NavState>>, Option<Res<crate::residents::Residents>>),
@@ -492,9 +492,9 @@ pub(crate) fn turn_speaker(
     globals: Query<&GlobalTransform>,
     mut transforms: Query<&mut Transform>,
 ) {
-    let game = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    let shown = game_view.as_deref().and_then(|v| v.latest());
     // An actor talking through an activator is not there to turn (`fnv_game::talking_activators`).
-    let talking = game.and_then(|g| g.dialogue.as_ref()).filter(|c| c.through.is_none()).map(|c| c.actor.0).filter(|_| settings.enabled);
+    let talking = shown.and_then(|g| g.dialogue.as_ref()).filter(|c| c.through.is_none()).map(|c| c.actor.0).filter(|_| settings.enabled);
     let Some(player) = player else { return };
     let dt = time.delta_secs();
     // With `--menu-pause original` the picture stands still during a conversation, so a
@@ -505,7 +505,7 @@ pub(crate) fn turn_speaker(
 
     // A conversation's actor starts facing the player.
     if let Some(r) = talking.filter(|r| !looks.by_ref.get(r).is_some_and(|l| l.active)) {
-        let name = game.map_or_else(|| format!("{r:08X}"), |g| g.data.name(FormId(r)));
+        let name = shown.map_or_else(|| format!("{r:08X}"), |g| g.data.name(FormId(r)));
         match actors.iter().find(|a| a.1.reference == r) {
             None => {
                 // Not drawn (or no actor at all): the view finds it by other means.
@@ -516,7 +516,7 @@ pub(crate) fn turn_speaker(
             }
             Some((entity, rig, child_of, dying, corpse, walk_test, held)) => {
                 let npc = sim.refs.get(FormId(r)).is_some_and(|p| &p.sig == b"ACHR");
-                let dead = dying || corpse || is_dead(script.as_deref(), r);
+                let dead = dying || corpse || shown.is_some_and(|v| v.actors.get(&r).is_some_and(|a| a.dead));
                 let head = if dead {
                     Err("it is dead".to_string())
                 } else if !npc {
@@ -636,7 +636,7 @@ pub(crate) fn turn_speaker(
             }
         }
         // A dead actor is its death pose's or its ragdoll's: never touched.
-        if dying || corpse || is_dead(script.as_deref(), r) {
+        if dying || corpse || shown.is_some_and(|v| v.actors.get(&r).is_some_and(|a| a.dead)) {
             if look.body.take().is_some() {
                 if let Ok(mut lo) = locos.get_mut(look.entity) {
                     lo.turn = 0.0;
@@ -761,7 +761,7 @@ pub(crate) fn turn_speaker(
     // With the turning switched off nothing above says where the face is, and the
     // conversation's zoom (`nvf_play::dialogue_zoom`) still wants its distance.
     if !settings.enabled {
-        let speaker = game.and_then(|g| g.dialogue.as_ref()).filter(|c| c.through.is_none()).map(|c| c.actor.0);
+        let speaker = shown.and_then(|g| g.dialogue.as_ref()).filter(|c| c.through.is_none()).map(|c| c.actor.0);
         said = speaker.and_then(|r| {
             let rig = actors.iter().find(|a| a.1.reference == r)?.1;
             let at = globals.get(*rig.nodes.get(*rig.skel.by_name.get(HEAD_BONE)?)?).ok()?;

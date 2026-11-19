@@ -1,8 +1,8 @@
 # The simulation thread
 
-Status: stage A wired and testable (`NVF_SIM_THREAD=1`); stage B's shared pieces are in
-and its remaining ownership work is listed at the end. Reports: nvf-investigations 22 §5.2
-and 19 §4.4 (D4).
+Status: stage A wired and testable (`NVF_SIM_THREAD=1`); stage B slice 1 (the read-only
+`GameView` and the `GameCommand` queue) is in, with the remaining ownership work listed at
+the end. Reports: nvf-investigations 22 §5.2 and 19 §4.4 (D4).
 
 ## What runs where
 
@@ -102,23 +102,53 @@ phase it overlaps and the pool tasks are short. `NVF_COMPUTE_THREADS` (2–8) an
 
 ## Stage B: what remains
 
-The worker already owns `Game` + `SimState::world` for the tick, and the ordered commit
-(`PoseCommit`, `SimView`) is in place behind the snapshot flag. What is not moved:
+Stage B is built in slices. Slice 1 (in the tree, uncommitted at the time of writing) puts
+the read side in place without moving the owner:
+
+- `nvf_play::game_view::GameView` is an `Arc`-shared, generation-stamped snapshot of what
+  presentation reads: the player and its HUD numbers, quests and stages, the materialised
+  refs and their names, globals, the clock, menu/pause/loading state, the actor alert
+  projection, the refs a script turned or resized, the UI-tree flags the tile HUD needs,
+  and the step's events. `GameView::latest` hands out `&GameViewState`; there is no
+  mutable access. It is captured on main after the tick (`game_view::publish`, after
+  `run_scripts`; `apply_tick_outcome` records the step's events) and only on a frame that
+  ticked.
+- `nvf_play::game_command::{GameCommand, GameCommands}` is the mutating side's queue:
+  `UseItem`, `ConsoleLine` and `MenuAnswer` are routed today and applied at
+  `TickPoint::BeforeTick` in `run_scripts`, where the engine's item and console queues
+  were drained; `Activate`, `DialogueChoice`, `Save`, `Load`, `NewGame` and `Vats` are
+  declared for the systems slice 2 turns over.
+- Readers moved to the view: both dialogue looks, `moved`, `script_draw::follow`, the
+  HUD's numbers/sneak/detectors, quest messages' AutoDisplayObjectives/KillQuestUpdates,
+  the tile HUD's hide rule, and nvforever's `alert`, `creature_pace` alert stance,
+  `creature_stance` and `sneaking`. The test
+  `nvf_play::game_view::tests::a_view_answers_as_the_live_game_does_for_refs_quests_and_globals`
+  holds the snapshot to the live state, and
+  `capturing_a_view_leaves_the_state_digest_alone` holds it to the save digest.
+
+What the slice does not move:
 
 1. **Physics/AI ownership.** `PhysState` and `residents::drive` still run on main; the
    worker gets a `QueryScene` instead of the world. Moving them needs the character
    plans and `apply_move` to stay ordered and the cell-stream insert queue to go through
    the worker (`SimOp`), as report 22 §5.2 says.
-2. **Game read surface.** 213 files read `ScriptState`/`Game` on main. Stage B's clean
-   split is a `GameView` for HUD, NIF mirror, tiles and dialogue; what is read in
-   `PreUpdate`/`PostUpdate` (the NIF mirror's node edits) is the first consumer to move
-   to `SimView`/the outcome.
-3. **Consumers of `SimView`.** The pose commit is published only with the flag; the NIF
-   mirror and `moved`/`script_draw` still read `SimState` directly. Turning them over is
-   what makes the commit the only path.
-4. **Save/load.** `write_final` drains a tick in flight; a save made between `Scripts`
+2. **The NIF mirror.** It is a two-way bridge: it drains `Game::scene` edits and publishes
+   node trees back for scripts to query. It stays on the live `Game` until the scene
+   mirror has a command channel of its own; the view carries no mutable scene.
+3. **The tile tree.** Tiles read *and write* `Game::ui_tree`; the view carries only the
+   three flags the hand-built HUD's hide rule needs. Moving the tile menus is a UI
+   ownership decision, not a read-only conversion.
+4. **The remaining mutating systems.** Activation, inventory use, VATS, save/load and new
+   game still call `Game` in place. Their `GameCommand` variants are declared; wiring
+   them is slice 2.
+5. **Save/load.** `write_final` drains a tick in flight; a save made between `Scripts`
    and `submit` is safe (the runtime is still on main), but a future worker-owned physics
    state needs the same drain on save.
-5. **The 5 s quest burst.** The worker still takes 5–7 ms on burst frames; the pipeline
+6. **The 5 s quest burst.** The worker still takes 5–7 ms on burst frames; the pipeline
    hides it under the render phase (it does not remove it), and the main thread waits at
    the join if the render phase is shorter than the burst.
+
+Slice 2 (the owner move) needs: the capture replaced by the worker's published
+`GameViewState` (same readers), a scene command channel for the NIF mirror, the tile tree
+moved with the UI, and the mutating systems' commands applied by the simulation at their
+declared points.

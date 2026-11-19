@@ -144,8 +144,13 @@ impl Plugin for PerfOverlayPlugin {
         // (`nvf_play::interface::fix_ui_scale`, PostStartup).
         app.insert_resource(FpsCounter { show: self.0, ..default() }).init_resource::<Overlay>().add_systems(Update, (switch, split::note_gpu_frame, sample, draw).chain());
         // The GPU timestamps are a plugin, added now or not at all: from the INI as the
-        // settings will apply it (`split::timestamps_at_start`).
-        split::build(app, split::timestamps_at_start(self.0, self.1.as_ref()));
+        // settings will apply it (`split::timestamps_at_start`). `NVF_SPLIT_NO_GPU=1` is a
+        // measuring aid for Metal, whose render-diagnostics counter sample buffers fail to
+        // allocate at 3024x1964: the row still logs main/render/wait, the GPU comes from
+        // `NVF_GPU_TIME` (the command buffers' own start/end times) instead.
+        let gpu_timestamps = split::timestamps_at_start(self.0, self.1.as_ref())
+            && !std::env::var("NVF_SPLIT_NO_GPU").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0");
+        split::build(app, gpu_timestamps);
     }
 
     fn finish(&self, app: &mut App) {

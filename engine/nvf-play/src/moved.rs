@@ -17,7 +17,7 @@
 //! left alone (their placement is not their pose once AI runs; Layer 6).
 
 use crate::phys::PhysState;
-use crate::script::ScriptState;
+use crate::game_view::GameView;
 use crate::sim::SimState;
 use crate::{PlaySet, RefVisual, RenderCell};
 use bevy::math::Affine3A;
@@ -86,7 +86,7 @@ fn follow(
     mut commands: Commands,
     sim: Res<SimState>,
     phys: Res<PhysState>,
-    script: Res<ScriptState>,
+    view: Res<GameView>,
     mut repose: MessageReader<crate::RefRepose>,
     added: Query<&RefVisual, Added<RefVisual>>,
     mut drawn: Drawn,
@@ -95,7 +95,7 @@ fn follow(
     mut found: Local<Found>,
 ) {
     let mut ids: BTreeSet<u32> = phys.moved_now.iter().copied().collect();
-    ids.extend(script.rt.iter().flat_map(|rt| rt.game.turned.iter().map(|r| r.0)));
+    ids.extend(view.turned().iter().copied());
     ids.extend(repose.read().map(|m| m.form_id));
     ids.extend(added.iter().map(|r| r.0).filter(|&id| sim.moved_pose(id).is_some() || sim.script_scale(id).is_some()));
     // Clutter drawn between physics steps, every frame while it moves and once after.
@@ -184,7 +184,7 @@ mod tests {
         let origin = Vec3::new(4096.0, 0.0, 0.0);
         let sim = SimState::over_placed([PlacedRef { pos: at, ..placed_ref(BOX) }, PlacedRef { sig: *b"ACHR", pos: at, ..placed_ref(ACTOR) }]);
         let mut app = App::new();
-        app.add_message::<crate::RefRepose>().insert_resource(sim).insert_resource(PhysState::default()).insert_resource(ScriptState::over_no_plugins()).add_systems(Update, follow);
+        app.add_message::<crate::RefRepose>().insert_resource(sim).insert_resource(PhysState::default()).init_resource::<crate::game_view::GameView>().add_systems(Update, follow);
         let cell = app.world_mut().spawn((RenderCell::Interior(0x200), Transform::from_translation(origin))).id();
         // A mesh 5 units above the reference's origin.
         let shape = Affine3A::from_translation(Vec3::Z * 5.0);
