@@ -208,7 +208,7 @@ mod zones;
 
 use bevy::image::{ImageAddressMode, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::view::screenshot::Screenshot;
+use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use clap::Parser;
 use fly::FlyCam;
 use fnv_world::land::{load_land, LandParts, SIDE};
@@ -453,27 +453,12 @@ struct Args {
     /// Render, save a PNG here once the cells around the start are loaded, and exit.
     #[arg(long)]
     screenshot: Option<PathBuf>,
-    /// Window size "WxH" (also the screenshot size). With --window borderless, an explicit
-    /// --size is the render size: the window fills the display and the picture is
-    /// letterboxed at this size (black bars); without it, full screen renders the display's
-    /// own 1:1 size.
+    /// Window size "WxH" (also the screenshot size).
     #[arg(long, default_value = "1280x800")]
     size: String,
-    /// Whether --size was on the command line (not just its default): in borderless full
-    /// screen an explicit --size asks for a letterboxed render at that size.
-    #[arg(skip)]
-    size_given: bool,
-    /// Borderless full screen renders at this "WxH" and letterboxes it into the display
-    /// (black bars), instead of the display's own 1:1 size. An explicit --size does the
-    /// same; this says it without changing the windowed size. Needs --window borderless.
-    #[arg(long, value_name = "WxH")]
-    fullscreen_size: Option<String>,
-    /// The window: `windowed` (of --size), `borderless` (borderless full screen on the
-    /// display chosen in Display settings, the first display until one is chosen) or
-    /// `fullscreen` (exclusive full screen at the monitor's own video mode). Full screen
-    /// renders the display's own size 1:1 unless --fullscreen-size or an explicit --size
-    /// asks for a letterboxed render. With --play the settings page's Display group
-    /// switches windowed/borderless too.
+    /// The window: `windowed` (of --size) or `borderless` (borderless full screen on the
+    /// display chosen in Display settings, the first display until one is chosen). With
+    /// --play the settings page's Display group switches it too.
     #[arg(long, value_enum, default_value_t = window_mode::WindowChoice::Windowed)]
     window: window_mode::WindowChoice,
     /// The game's field-of-view setting in degrees (fDefaultFOV, default 75): the horizontal
@@ -1083,9 +1068,6 @@ fn main() -> AppExit {
         }
     }
     let mut args = Args::parse_from(&line);
-    // `--size` has a default, so the parsed value alone cannot tell whether the owner asked
-    // for it; in borderless full screen an explicit one asks for a letterboxed render.
-    args.size_given = line.iter().skip(1).any(|a| a == "--size" || a.starts_with("--size="));
     let _ = COMMAND_LINE.set(line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -1161,14 +1143,6 @@ fn main() -> AppExit {
         crash::early_exit(&e);
         AppExit::error()
     };
-    if let Some(s) = &args.fullscreen_size {
-        if window_mode::parse_size(s).is_none() {
-            return fail(format!("--fullscreen-size {s}: expected WxH (at least 320x240, at most 16384 a side)"));
-        }
-        if args.window != window_mode::WindowChoice::Borderless {
-            return fail("--fullscreen-size needs --window borderless (windowed draws at --size)".into());
-        }
-    }
     // The plugins, opened: a broken mod's plugin (and any that need it) is left out with
     // a warning, and the rest of the start uses the list without it (world.rs).
     // A plugin in NVForever's own mods folder is opened instead of Data's copy
@@ -1649,29 +1623,14 @@ fn main() -> AppExit {
             // The console's lines go to the run log too (crash.rs).
             .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
             .set(WindowPlugin {
-                // Scale factor 1 so screenshots are exactly --size pixels on any display;
-                // the measuring window is the exception: on a 2x panel it is created at
-                // half the point size with scale 2 so its 3024x1964 content fits the screen
-                // without a display-mode change (`fit_fullscreen` holds that exact size).
+                // Scale factor 1 so screenshots are exactly --size pixels on any display.
                 primary_window: Some(Window {
                     title: "NVForever".into(),
                     mode: args.window.mode(),
-                    decorations: args.window != window_mode::WindowChoice::Test,
-                    resizable: args.window != window_mode::WindowChoice::Test,
-                    resolution: {
-                        let test = args.window == window_mode::WindowChoice::Test;
-                        let (ww, hh, scale) = if test && cfg!(target_os = "macos") { (w.div_ceil(2), h.div_ceil(2), 2.0) } else { (w, h, 1.0) };
-                        bevy::window::WindowResolution::new(ww, hh).with_scale_factor_override(scale)
-                    },
-                    position: if args.window == window_mode::WindowChoice::Test {
-                        WindowPosition::At(IVec2::ZERO)
-                    } else {
-                        args.window_at.map_or(WindowPosition::Automatic, WindowPosition::At)
-                    },
+                    resolution: bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0),
+                    position: args.window_at.map_or(WindowPosition::Automatic, WindowPosition::At),
                     // A converging run must not take the owner's Space or input (2026-11-17).
-                    // The measuring window is never key either (ISOLATED-TESTING.md).
                     focused: !(args.window_unfocused
-                        || args.window == window_mode::WindowChoice::Test
                         || std::env::var_os("NVF_TEST_RUN_UNFOCUSED").is_some_and(|v| !v.is_empty())),
                     // Taking over a load: shown once its loading screen is up (handoff.rs).
                     visible: args.handoff.is_none(),
@@ -2448,7 +2407,7 @@ fn keys(
     if let Some((frame, was, path)) = held.as_mut() {
         *frame += 1;
         if *frame == 3 {
-            commands.spawn(Screenshot::primary_window()).observe(window_mode::save_to_disk_rendered(path.clone()));
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
         }
         if *frame >= 6 {
             if let Some(h) = hidden.as_mut() {
@@ -2483,7 +2442,7 @@ fn keys(
                         h.0 = true;
                     }
                     None => {
-                        commands.spawn(Screenshot::primary_window()).observe(window_mode::save_to_disk_rendered(path));
+                        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
                     }
                 }
             }
@@ -2611,12 +2570,12 @@ fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky: ResMut<sk
     *shown = Some(sky.hour);
 }
 
-fn write_frame_json(out: &std::path::Path, image: &std::path::Path, args: &Args, sky: &sky::SkyState, size: UVec2) -> std::io::Result<()> {
+fn write_frame_json(out: &std::path::Path, image: &std::path::Path, args: &Args, sky: &sky::SkyState) -> std::io::Result<()> {
     let abs = std::path::absolute(image)?;
     let doc = serde_json::json!({
         "schema": "fnv.frame/1",
         "image": abs.to_string_lossy(),
-        "size": window_mode::size_text(size),
+        "size": args.size,
         "camera": {"pos": args.pos, "eye_height": args.eye_height, "heading": args.heading, "pitch": args.pitch, "fov": args.fov},
         "world": args.world,
         "hour": sky.hour,
@@ -2664,7 +2623,7 @@ fn timelapse(
                 *frames += 1;
                 let minutes = (slot as f64 * step).round() as i64;
                 let name = format!("{:04}_{:02}{:02}.png", *frames, minutes / 60 % 24, minutes % 60);
-                commands.spawn(Screenshot::primary_window()).observe(window_mode::save_to_disk_rendered(dir.join(name)));
+                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(dir.join(name)));
             }
             *last_slot = Some(slot);
         }
@@ -2732,7 +2691,6 @@ fn screenshot_and_exit(
     textures: Res<TextureCache>,
     sky: Res<sky::SkyState>,
     lod: Res<lod::LodState>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut commands: Commands,
 ) {
     *frames += 1;
@@ -2758,10 +2716,9 @@ fn screenshot_and_exit(
                 warn!("texture: {f}");
             }
             info!("models failed {}, textures failed {}", models.failures.len(), textures.failures.len());
-            commands.spawn(Screenshot::primary_window()).observe(window_mode::save_to_disk_rendered(path.clone()));
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
             if let Some(fj) = &args.frame_json {
-                let size = window_mode::render_size(&args).or_else(|| windows.single().ok().map(|w| UVec2::new(w.resolution.physical_width(), w.resolution.physical_height()))).unwrap_or(UVec2::ONE);
-                if let Err(e) = write_frame_json(fj, path, &args, &sky, size) {
+                if let Err(e) = write_frame_json(fj, path, &args, &sky) {
                     error!("frame json {}: {e}", fj.display());
                 }
             }

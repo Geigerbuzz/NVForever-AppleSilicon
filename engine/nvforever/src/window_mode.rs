@@ -5,16 +5,6 @@
 //! switch. Alt+Enter flips the same row from anywhere in the game (#2209,
 //! `nvf_play::full_screen_key`). Each mode the primary window takes is logged.
 //!
-//! **Full screen renders 1:1 unless asked otherwise.** On the owner's 3024x1964 panel
-//! `--window borderless` draws the display's size (no scaling, no letterboxing), and
-//! `--window fullscreen` takes the monitor's own video mode exclusively; the line
-//! `window: drawable 3024x1964, render 3024x1964 (native)` says what the drawable is.
-//! `--fullscreen-size WxH`, or an explicit `--size WxH` with `--window borderless`, is the
-//! opt-in smaller render: the window still fills the display, the camera's viewport is a
-//! centered `WxH` rectangle, and the rest is black bars. The game (world, UI and menus)
-//! draws at `WxH` 1:1 into that rectangle; screenshots are cropped to it. This is honest
-//! native pixels at a smaller size, not upscaling.
-//!
 //! **The resolution** is the Display group's first row, a dropdown of the sizes the
 //! window's monitor can show (its video modes, smallest first) [owner 2026-10-18: a
 //! resolution dropdown at the top of Display, a 20 s countdown back to the one before].
@@ -31,11 +21,8 @@
 //! is until they change).
 
 use crate::Args;
-use bevy::camera::{ClearColorConfig, NormalizedRenderTarget, RenderTarget, Viewport};
 use bevy::prelude::*;
-use bevy::render::view::screenshot::ScreenshotCaptured;
-use bevy::window::{Monitor, MonitorSelection, OnMonitor, PresentMode, PrimaryMonitor, PrimaryWindow, VideoMode, VideoModeSelection, WindowMode, WindowPosition};
-use std::path::Path;
+use bevy::window::{Monitor, MonitorSelection, OnMonitor, PrimaryMonitor, PrimaryWindow, VideoMode, VideoModeSelection, WindowMode};
 
 /// `--window`: how the game's window is shown.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,23 +30,15 @@ pub enum WindowChoice {
     /// A window of --size with a frame.
     #[default]
     Windowed,
-    /// Borderless full screen on the display chosen in the Display group's "Monitor" row.
-    /// The display's own size is drawn 1:1; --fullscreen-size (or an explicit --size) asks
-    /// for a smaller, letterboxed render instead.
+    /// Borderless full screen on the display chosen in the Display group's "Monitor" row
+    /// (its own resolution; --size is not used then, screenshots too are the display's size).
     Borderless,
-    /// Exclusive full screen: the monitor's own video mode (its native 3024x1964 on the
-    /// owner's panel), the display captured by the app.
-    Fullscreen,
-    /// A measuring window: undecorated, at (0,0), exactly the size given by --size in
-    /// physical pixels (3024x1964 on the owner's panel), created unfocused and never key.
-    /// No display-mode or Space change; for measurements only.
-    Test,
 }
 
 impl WindowChoice {
     pub fn mode(self) -> WindowMode {
         match self {
-            WindowChoice::Windowed | WindowChoice::Test => WindowMode::Windowed,
+            WindowChoice::Windowed => WindowMode::Windowed,
             // `Current` cannot be resolved while the window is being created (it has no
             // monitor yet) [documented: bevy_window MonitorSelection]; on Wayland there is no
             // "primary" monitor either [documented: winit Wayland backend], so the compositor
@@ -67,7 +46,6 @@ impl WindowChoice {
             // `apply_display` moves it to the chosen display (the first one until a choice is
             // kept) once the monitors are known.
             WindowChoice::Borderless => WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
-            WindowChoice::Fullscreen => WindowMode::Fullscreen(MonitorSelection::Primary, VideoModeSelection::Current),
         }
     }
 }
@@ -76,41 +54,6 @@ impl WindowChoice {
 /// (exclusive full screen).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FullScreenSize(pub Option<UVec2>);
-
-/// The centered render rectangle a display-sized borderless window draws into (a letterbox
-/// for `--fullscreen-size`/an explicit `--size`); `None` when the view fills the drawable
-/// 1:1 (the default).
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RenderViewport(pub Option<ViewportRect>);
-
-/// A physical rectangle in a render target, top-left origin: what the camera's viewport is
-/// and where the screenshot is cropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ViewportRect {
-    pub position: UVec2,
-    pub size: UVec2,
-}
-
-/// The render size asked for in borderless full screen: `--fullscreen-size`, else an
-/// explicit `--size`; `None` for the display's own 1:1 size (and in a window).
-pub fn render_size(args: &Args) -> Option<UVec2> {
-    if args.window != WindowChoice::Borderless {
-        return None;
-    }
-    if let Some(s) = args.fullscreen_size.as_deref().and_then(parse_size) {
-        return Some(s);
-    }
-    args.size_given.then(|| parse_size(&args.size)).flatten()
-}
-
-/// The centered `size` rectangle inside `drawable`, or `None` when they are the same (draw
-/// 1:1) or `size` does not fit.
-pub fn letterbox(size: UVec2, drawable: UVec2) -> Option<ViewportRect> {
-    if size == drawable || drawable.x == 0 || drawable.y == 0 || size.x > drawable.x || size.y > drawable.y {
-        return None;
-    }
-    Some(ViewportRect { position: (drawable - size) / 2, size })
-}
 
 /// What the window's monitor can show: its own size (as the desktop has it, noted while
 /// not in exclusive full screen) and its video modes.
@@ -123,9 +66,6 @@ pub struct MonitorModes {
     pub monitors: Vec<MonitorInfo>,
     /// The monitor the window is on now (its entity), for comparing against a chosen one.
     pub current: Option<Entity>,
-    /// The monitor's backing scale (2 on Retina panels): full screen draws physical pixels
-    /// 1:1, so its scale factor override is this rather than the windowed mode's 1.
-    pub scale_factor: f32,
 }
 
 /// A monitor: its connector name (stable — kept in the INI), its entity, its native size
@@ -191,44 +131,7 @@ pub struct ApplyWindowMode;
 
 impl Plugin for WindowModePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<FullScreenSize>()
-            .init_resource::<MonitorModes>()
-            .init_resource::<MonitorChoice>()
-            .init_resource::<RenderViewport>()
-            .add_systems(Update, (watch_monitor, apply_display, fit_fullscreen, apply_viewport, log_mode, log_drawable).chain().in_set(ApplyWindowMode))
-            .add_systems(Update, present_mode_aid);
-    }
-}
-
-/// `NVF_PRESENT_MODE=auto_vsync|auto_no_vsync|mailbox|immediate|fifo|fifo_relaxed`: a
-/// measuring aid that asks the window for one present mode (after the display-sync row's
-/// own choice, when it changes). Unsupported modes are left to wgpu, whose configuration
-/// error fails the run; the log names what was asked. A run without the variable is
-/// unchanged.
-fn present_mode_aid(mut windows: Query<&mut Window, With<PrimaryWindow>>, mut said: Local<bool>) {
-    let Ok(value) = std::env::var("NVF_PRESENT_MODE") else { return };
-    let mode = match value.trim().to_ascii_lowercase().as_str() {
-        "auto_vsync" | "autovsync" => PresentMode::AutoVsync,
-        "auto_no_vsync" | "autonovsync" => PresentMode::AutoNoVsync,
-        "mailbox" => PresentMode::Mailbox,
-        "immediate" => PresentMode::Immediate,
-        "fifo" => PresentMode::Fifo,
-        "fifo_relaxed" | "fiforelaxed" => PresentMode::FifoRelaxed,
-        other => {
-            if !*said {
-                *said = true;
-                warn!("test aid NVF_PRESENT_MODE: {other:?} is none of auto_vsync, auto_no_vsync, mailbox, immediate, fifo, fifo_relaxed");
-            }
-            return;
-        }
-    };
-    let Ok(mut w) = windows.single_mut() else { return };
-    if w.present_mode != mode {
-        w.present_mode = mode;
-        if !*said {
-            *said = true;
-            info!("test aid NVF_PRESENT_MODE: asking for {mode:?}");
-        }
+        app.init_resource::<FullScreenSize>().init_resource::<MonitorModes>().init_resource::<MonitorChoice>().add_systems(Update, (watch_monitor, apply_display, log_mode).chain().in_set(ApplyWindowMode));
     }
 }
 
@@ -268,40 +171,21 @@ pub fn resolution_names(world: &World) -> Vec<String> {
 /// borderless).
 pub fn resolution_chosen(world: &World) -> String {
     let args = world.resource::<Args>();
-    let full = world.resource::<FullScreenSize>().0;
-    let desktop = world.resource::<MonitorModes>().desktop;
-    match args.window {
-        WindowChoice::Windowed => parse_size(&args.size).map_or(args.size.clone(), size_text),
-        WindowChoice::Test => parse_size(&args.size).map_or(args.size.clone(), size_text),
-        WindowChoice::Borderless => match render_size(args) {
-            Some(s) => size_text(s),
-            None => match (full, desktop) {
-                (Some(s), _) | (None, Some(s)) => size_text(s),
-                (None, None) => "desktop".to_string(),
-            },
-        },
-        WindowChoice::Fullscreen => match (full, desktop) {
-            (Some(s), _) | (None, Some(s)) => size_text(s),
-            (None, None) => "desktop".to_string(),
-        },
+    match (args.window, world.resource::<FullScreenSize>().0, world.resource::<MonitorModes>().desktop) {
+        (WindowChoice::Windowed, ..) => parse_size(&args.size).map_or(args.size.clone(), size_text),
+        (WindowChoice::Borderless, Some(s), _) | (WindowChoice::Borderless, None, Some(s)) => size_text(s),
+        (WindowChoice::Borderless, None, None) => "desktop".to_string(),
     }
 }
 
-/// Take a resolution from the row: the window's size, the borderless render size (the
-/// letterbox), or exclusive full screen's video mode.
+/// Take a resolution from the row: the window's size, or full screen's.
 pub fn resolution_pick(world: &mut World, name: &str) -> bool {
     let Some(s) = parse_size(name) else { return false };
-    let desktop = world.resource::<MonitorModes>().desktop;
-    match world.resource::<Args>().window {
-        WindowChoice::Windowed => world.resource_mut::<Args>().size = size_text(s),
-        WindowChoice::Test => world.resource_mut::<Args>().size = size_text(s),
-        WindowChoice::Borderless => {
-            // A borderless full screen smaller than the display is a letterboxed render,
-            // not a monitor mode switch (no scaling, no display mode change).
-            world.resource_mut::<Args>().fullscreen_size = (desktop != Some(s)).then(|| size_text(s));
-            world.resource_mut::<FullScreenSize>().0 = None;
-        }
-        WindowChoice::Fullscreen => world.resource_mut::<FullScreenSize>().0 = (desktop != Some(s)).then_some(s),
+    if world.resource::<Args>().window == WindowChoice::Windowed {
+        world.resource_mut::<Args>().size = size_text(s);
+    } else {
+        let desktop = world.resource::<MonitorModes>().desktop;
+        world.resource_mut::<FullScreenSize>().0 = (desktop != Some(s)).then_some(s);
     }
     true
 }
@@ -376,14 +260,12 @@ fn watch_monitor(windows: Query<(&Window, Option<&OnMonitor>), With<PrimaryWindo
     let desktop = if matches!(w.mode, WindowMode::Fullscreen(..)) { modes.desktop } else { Some(m.physical_size()) };
     let all = ordered(monitors.iter().map(|(e, m, _)| MonitorInfo { name: m.name.clone().unwrap_or_default(), entity: e, size: m.physical_size(), position: m.physical_position }).collect());
     let current = on.map(|o| o.0);
-    let scale_factor = m.scale_factor as f32;
-    if modes.desktop != desktop || modes.modes != m.video_modes || modes.monitors != all || modes.current != current || modes.scale_factor != scale_factor {
+    if modes.desktop != desktop || modes.modes != m.video_modes || modes.monitors != all || modes.current != current {
         info!("window: monitor {} {}, {} video modes", m.name.as_deref().unwrap_or("?"), desktop.map_or("?".to_string(), size_text), m.video_modes.len());
         modes.desktop = desktop;
         modes.modes = m.video_modes.clone();
         modes.monitors = all;
         modes.current = current;
-        modes.scale_factor = scale_factor;
     }
 }
 
@@ -421,7 +303,7 @@ fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorM
     let Ok(mut w) = windows.single_mut() else { return };
     let selection = borderless_selection(&modes, &monitor);
     let mode = match (args.window, full.0) {
-        (WindowChoice::Windowed | WindowChoice::Test, _) => WindowMode::Windowed,
+        (WindowChoice::Windowed, _) => WindowMode::Windowed,
         (WindowChoice::Borderless, None) => WindowMode::BorderlessFullscreen(selection),
         (WindowChoice::Borderless, Some(s)) => match modes.mode_of(s) {
             Some(m) => WindowMode::Fullscreen(selection, VideoModeSelection::Specific(m)),
@@ -431,19 +313,6 @@ fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorM
                     warn!("window: the monitor has no video mode {}; borderless full screen instead", size_text(s));
                 }
                 WindowMode::BorderlessFullscreen(selection)
-            }
-        },
-        // Exclusive full screen: the display's own video mode unless the resolution row
-        // chose one. This is the path that gives the panel's full 3024x1964 when macOS's
-        // borderless window is held to the desktop's visible frame.
-        (WindowChoice::Fullscreen, None) => WindowMode::Fullscreen(selection, VideoModeSelection::Current),
-        (WindowChoice::Fullscreen, Some(s)) => match modes.mode_of(s) {
-            Some(m) => WindowMode::Fullscreen(selection, VideoModeSelection::Specific(m)),
-            None => {
-                if !modes.modes.is_empty() {
-                    warn!("window: the monitor has no video mode {}; its own mode in exclusive full screen", size_text(s));
-                }
-                WindowMode::Fullscreen(selection, VideoModeSelection::Current)
             }
         },
     };
@@ -466,19 +335,6 @@ fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorM
             w.mode = mode;
         }
     }
-    // The measuring window: undecorated at (0,0), never key, so it can hold an exact
-    // 3024x1964 content surface without a display-mode change or a Space switch.
-    if args.window == WindowChoice::Test {
-        if w.decorations {
-            w.decorations = false;
-        }
-        if w.resizable {
-            w.resizable = false;
-        }
-        if w.position != WindowPosition::At(IVec2::ZERO) {
-            w.position = WindowPosition::At(IVec2::ZERO);
-        }
-    }
     // A window of --size (leaving full screen keeps no size of its own [observed:
     // 800x600]). main checked --size at the start.
     if let (WindowMode::Windowed, Some(s)) = (mode, parse_size(&args.size)) {
@@ -486,142 +342,6 @@ fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorM
             w.resolution.set_physical_resolution(s.x, s.y);
         }
     }
-}
-
-/// Full screen draws the monitor's physical pixels 1:1: the window's scale factor is the
-/// monitor's backing scale (not the windowed mode's 1, which keeps --size exact) and its
-/// physical size the monitor's. Without this, macOS's full-screen window is its *logical*
-/// (point) size and the game draws half the panel's pixels (1512x917 on a 3024x1964 panel).
-fn fit_fullscreen(args: Res<Args>, modes: Res<MonitorModes>, mut windows: Query<&mut Window, With<PrimaryWindow>>) {
-    let Ok(mut w) = windows.single_mut() else { return };
-    let want_scale = if args.window == WindowChoice::Windowed { 1.0 } else { modes.scale_factor.max(1.0) };
-    if w.resolution.scale_factor_override() != Some(want_scale) {
-        w.resolution.set_scale_factor_override(Some(want_scale));
-    }
-    if args.window != WindowChoice::Windowed {
-        if let Some(desktop) = modes.desktop {
-            if w.resolution.physical_size() != desktop {
-                w.resolution.set_physical_resolution(desktop.x, desktop.y);
-            }
-        }
-    }
-}
-
-/// Put every camera that draws to the primary window into the letterbox rectangle (or back
-/// to the whole drawable), and make the bars black. Runs after [`apply_display`], so a mode
-/// change and its viewport land on the same frame; a window's physical size settling a
-/// frame later is caught by the next run.
-fn apply_viewport(args: Res<Args>, windows: Query<(Entity, &Window), With<PrimaryWindow>>, mut cameras: Query<(&RenderTarget, &mut Camera)>, mut viewport: ResMut<RenderViewport>, mut warned: Local<Option<UVec2>>) {
-    let Ok((primary, window)) = windows.single() else { return };
-    let drawable = window.resolution.physical_size();
-    let rect = render_size(&args).and_then(|s| {
-        if s.x > drawable.x || s.y > drawable.y {
-            if *warned != Some(s) {
-                warn!("window: render size {} does not fit the {} drawable; full screen renders it 1:1", size_text(s), size_text(drawable));
-                *warned = Some(s);
-            }
-            None
-        } else {
-            letterbox(s, drawable)
-        }
-    });
-    if viewport.0 != rect {
-        viewport.0 = rect;
-    }
-    for (target, mut camera) in &mut cameras {
-        let Some(NormalizedRenderTarget::Window(window_ref)) = target.normalize(Some(primary)) else { continue };
-        if window_ref.entity() != primary {
-            continue;
-        }
-        let now = camera.viewport.as_ref().map(|v| ViewportRect { position: v.physical_position, size: v.physical_size });
-        if now != rect {
-            camera.viewport = rect.map(|r| Viewport { physical_position: r.position, physical_size: r.size, depth: 0.0..1.0 });
-        }
-        // The bars are the swapchain clear, which covers the whole drawable even though the
-        // camera's viewport does not: black for the letterbox (the windowed view is fully
-        // covered, so Default is invisible there).
-        let black = matches!(camera.clear_color, ClearColorConfig::Custom(color) if color == Color::BLACK);
-        if rect.is_some() && !black {
-            camera.clear_color = ClearColorConfig::Custom(Color::BLACK);
-        } else if rect.is_none() && black {
-            camera.clear_color = ClearColorConfig::Default;
-        }
-    }
-}
-
-/// One line per drawable/render size: what full screen really draws. The mode's own line
-/// (`window: borderless full screen`) stays as it was for the logs that read it.
-fn log_drawable(args: Res<Args>, windows: Query<&Window, With<PrimaryWindow>>, viewport: Res<RenderViewport>, mut last: Local<Option<(WindowMode, UVec2, UVec2)>>) {
-    let Ok(w) = windows.single() else { return };
-    let drawable = w.resolution.physical_size();
-    let render = viewport.0.map_or(drawable, |r| r.size);
-    let now = (w.mode, drawable, render);
-    if *last == Some(now) {
-        return;
-    }
-    *last = Some(now);
-    if args.window == WindowChoice::Test {
-        info!("window: test window drawable {}, render {} (native), focused {}", size_text(drawable), size_text(render), w.focused);
-    } else if let WindowMode::BorderlessFullscreen(_) | WindowMode::Fullscreen(..) = w.mode {
-        let how = viewport.0.map_or_else(|| "native".to_string(), |r| format!("letterboxed at {},{}", r.position.x, r.position.y));
-        info!("window: drawable {}, render {} ({how})", size_text(drawable), size_text(render));
-    }
-}
-
-/// A screenshot saved at the render size: the camera's viewport rectangle (the letterbox)
-/// when full screen renders smaller than the display, the whole window otherwise. Format:
-/// 8-bit PNG, RGB.
-pub fn save_to_disk_rendered(path: impl AsRef<Path>) -> impl FnMut(On<ScreenshotCaptured>, Res<RenderViewport>) {
-    let path = path.as_ref().to_owned();
-    move |ev: On<ScreenshotCaptured>, viewport: Res<RenderViewport>| save_rendered(&path, &ev.image, viewport.0)
-}
-
-fn save_rendered(path: &Path, img: &Image, viewport: Option<ViewportRect>) {
-    use bevy::render::render_resource::TextureFormat;
-    let bgra = match img.texture_descriptor.format {
-        TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => true,
-        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => false,
-        f => {
-            error!("Screenshot not saved: the window's picture is {f:?}, not an 8-bit colour format");
-            return;
-        }
-    };
-    let Some(data) = img.data.as_deref() else {
-        error!("Screenshot not saved: the window's picture has no pixels");
-        return;
-    };
-    let (w, h) = (img.width(), img.height());
-    let full = ViewportRect { position: UVec2::ZERO, size: UVec2::new(w, h) };
-    let rect = viewport.filter(|r| r.position.x + r.size.x <= w && r.position.y + r.size.y <= h).unwrap_or(full);
-    let (rw, rh) = (rect.size.x as usize, rect.size.y as usize);
-    let (x0, y0) = (rect.position.x as usize, rect.position.y as usize);
-    if data.len() < w as usize * h as usize * 4 {
-        error!("Screenshot not saved: the window's picture is shorter than {w}x{h}");
-        return;
-    }
-    let mut rgb = Vec::with_capacity(rw * rh * 3);
-    for y in 0..rh {
-        let row = (y0 + y) * w as usize;
-        for x in 0..rw {
-            let i = (row + x0 + x) * 4;
-            let px = if bgra { [data[i + 2], data[i + 1], data[i]] } else { [data[i], data[i + 1], data[i + 2]] };
-            rgb.extend_from_slice(&px);
-        }
-    }
-    match write_png(path, rect.size.x, rect.size.y, &rgb) {
-        Ok(()) => info!("Screenshot saved to {} ({}x{})", path.display(), rect.size.x, rect.size.y),
-        Err(e) => error!("Screenshot not saved: {e}"),
-    }
-}
-
-fn write_png(path: &Path, w: u32, h: u32, rgb: &[u8]) -> Result<(), String> {
-    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
-    enc.set_color(png::ColorType::Rgb);
-    enc.set_depth(png::BitDepth::Eight);
-    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(rgb).map_err(|e| e.to_string())?;
-    writer.finish().map_err(|e| e.to_string())
 }
 
 /// One line each time the primary window's mode changes (the first: the start's), and
@@ -704,29 +424,5 @@ mod tests {
         let ordered = ordered(vec![m(0, 100), m(-200, 0), m(0, 0), m(200, 0)]);
         let pos: Vec<IVec2> = ordered.iter().map(|m| m.position).collect();
         assert_eq!(pos, vec![IVec2::new(-200, 0), IVec2::new(0, 0), IVec2::new(0, 100), IVec2::new(200, 0)]);
-    }
-
-    #[test]
-    fn a_smaller_render_is_centered() {
-        assert_eq!(letterbox(UVec2::new(1600, 1000), UVec2::new(3024, 1964)), Some(ViewportRect { position: UVec2::new(712, 482), size: UVec2::new(1600, 1000) }));
-        // Native 1:1 is no viewport at all (full-screen renders the drawable's pixels).
-        assert_eq!(letterbox(UVec2::new(3024, 1964), UVec2::new(3024, 1964)), None);
-        // A size that does not fit is refused (the caller draws 1:1 instead).
-        assert_eq!(letterbox(UVec2::new(3200, 2000), UVec2::new(3024, 1964)), None);
-    }
-
-    #[test]
-    fn borderless_renders_native_unless_a_size_is_asked_for() {
-        use clap::Parser;
-        let mut args = Args::try_parse_from(["nvforever"]).unwrap();
-        args.window = WindowChoice::Borderless;
-        assert_eq!(render_size(&args), None, "no --size: the display's own 1:1 size");
-        args.size_given = true;
-        args.size = "1600x1000".to_string();
-        assert_eq!(render_size(&args), Some(UVec2::new(1600, 1000)), "an explicit --size is the letterboxed render");
-        args.fullscreen_size = Some("1280x720".to_string());
-        assert_eq!(render_size(&args), Some(UVec2::new(1280, 720)), "--fullscreen-size wins without changing the window");
-        args.window = WindowChoice::Windowed;
-        assert_eq!(render_size(&args), None, "a window draws all of its own size");
     }
 }

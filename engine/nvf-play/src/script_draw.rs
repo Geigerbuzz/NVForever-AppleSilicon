@@ -27,6 +27,7 @@
 
 use crate::clutter_pose::{self, BodyNodes, Posed};
 use crate::phys::PhysState;
+use crate::script::ScriptState;
 use crate::sim::SimState;
 use crate::{PlaySet, PlayWorld, RefVisual, RenderCell};
 use bevy::math::Affine3A;
@@ -191,8 +192,8 @@ type Cells<'w, 's> = Query<'w, 's, (Entity, &'static RenderCell, &'static Transf
 /// (`Game::turned`), or the console moved (`crate::RefRepose`, which still names what the
 /// tick cleared from `turned`), to the simulation's pose and scale; a body moving under
 /// physics is drawn between the last two steps instead (`crate::moved::drawn_affine`).
-fn follow(sim: Res<SimState>, phys: Res<PhysState>, view: Res<crate::game_view::GameView>, mut repose: MessageReader<crate::RefRepose>, state: Res<ScriptDrawn>, cells: Cells, mut roots: Query<&mut Transform, With<ScriptDrawnRoot>>) {
-    let turned = view.turned().iter().copied();
+fn follow(sim: Res<SimState>, phys: Res<PhysState>, script: Res<ScriptState>, mut repose: MessageReader<crate::RefRepose>, state: Res<ScriptDrawn>, cells: Cells, mut roots: Query<&mut Transform, With<ScriptDrawnRoot>>) {
+    let turned = script.rt.iter().flat_map(|rt| rt.game.turned.iter().map(|r| r.0));
     // Clutter drawn between physics steps too (`PhysState::between`), every frame while it
     // moves and once after.
     let moving = phys.moved_now.iter().chain(&phys.between.redraw).copied();
@@ -209,7 +210,7 @@ fn sync(
     mut commands: Commands,
     play: Res<PlayWorld>,
     sim: Res<SimState>,
-    script: Res<crate::script::ScriptState>,
+    script: Res<ScriptState>,
     cells: Cells,
     roots: Query<(), With<ScriptDrawnRoot>>,
     mut state: ResMut<ScriptDrawn>,
@@ -353,7 +354,7 @@ pub(crate) mod tests {
         let origin = Vec3::new(4096.0, 0.0, 0.0);
         let sim = SimState::over_placed([PlacedRef { pos: at, ..placed_ref(CARD) }]);
         let mut app = App::new();
-        app.add_message::<crate::RefRepose>().insert_resource(sim).insert_resource(PhysState::default()).init_resource::<crate::game_view::GameView>().init_resource::<ScriptDrawn>().add_systems(Update, follow);
+        app.add_message::<crate::RefRepose>().insert_resource(sim).insert_resource(PhysState::default()).insert_resource(ScriptState::over_no_plugins()).init_resource::<ScriptDrawn>().add_systems(Update, follow);
         let cell = app.world_mut().spawn((RenderCell::Interior(0x200), Transform::from_translation(origin))).id();
         let drawn = Transform::from_translation(Vec3::from_array(at) - origin);
         let root = app.world_mut().spawn((ScriptDrawnRoot(CARD), drawn, ChildOf(cell))).id();

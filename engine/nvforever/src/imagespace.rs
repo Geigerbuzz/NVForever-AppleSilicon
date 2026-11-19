@@ -70,6 +70,12 @@ pub struct ImageSpaceGrade {
     pub contrast: f32,
     pub contrast_avg_lum: f32,
     pub brightness: f32,
+    /// Above 0.5, the highlight shoulder (nvforever lights.rs `soft_tonemap`): the grade's
+    /// brightness/contrast keep detail over 0.75 instead of clipping to white.
+    pub soft: f32,
+    /// NVR Hikikomori night ImageAdjust: x brightness, y contrast, z saturation, w
+    /// strength (0: off). The preset's dark/light tint colours are not folded in.
+    pub adjust: Vec4,
     /// Blur radius in the records' units (0 none, 7 the most).
     pub blur: f32,
     /// Seconds, for the swing of double vision.
@@ -115,6 +121,25 @@ pub fn vats_tint(rgb: [u8; 3]) -> Vec4 {
     Vec4::new(c[0] * k, c[1] * k, c[2] * k, 0.0)
 }
 
+/// The NVR Hikikomori night ImageAdjust: brightness 0.97, contrast 1.4, saturation 1.15,
+/// strength 0.3. `NVF_IMAGE_ADJUST=brightness,contrast,saturation,strength` overrides it;
+/// only used with `NVF_TONEMAP=dice`. The preset's dark/light colours are not applied.
+fn night_adjust() -> Vec4 {
+    static ADJUST: std::sync::OnceLock<Vec4> = std::sync::OnceLock::new();
+    *ADJUST.get_or_init(|| {
+        if !crate::lights::dice_mode() {
+            return Vec4::new(1.0, 1.0, 1.0, 0.0);
+        }
+        if let Ok(text) = std::env::var("NVF_IMAGE_ADJUST") {
+            let v: Vec<f32> = text.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+            if v.len() == 4 && v.iter().all(|x| x.is_finite()) {
+                return Vec4::from_slice(&v);
+            }
+        }
+        Vec4::new(0.97, 1.4, 1.15, 0.3)
+    })
+}
+
 impl Default for ImageSpaceGrade {
     fn default() -> Self {
         ImageSpaceGrade {
@@ -126,6 +151,8 @@ impl Default for ImageSpaceGrade {
             contrast: 1.0,
             contrast_avg_lum: 0.5,
             brightness: 1.0,
+            soft: 0.0,
+            adjust: Vec4::new(1.0, 1.0, 1.0, 0.0),
             blur: 0.0,
             time: 0.0,
             sharp: 0.0,
@@ -653,7 +680,9 @@ fn update_grade(
         saturation: c.saturation,
         contrast: c.contrast,
         contrast_avg_lum: c.contrast_avg_lum,
-        brightness: c.brightness,
+        brightness: if crate::lights::dice_mode() { 1.0 } else { c.brightness },
+        soft: if crate::lights::soft_tonemap() { 1.0 } else { 0.0 },
+        adjust: night_adjust(),
         // The world behind the wait menu is blurred (docs/spec-notes/wait-menu.md §2).
         // The dying player's view blurs (`death_cam.rs`), and the world behind the weapon
         // wheel (docs/design/weapon-wheel.md §5).

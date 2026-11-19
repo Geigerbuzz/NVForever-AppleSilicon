@@ -16,6 +16,10 @@ struct Grade {
     contrast: f32,
     contrast_avg_lum: f32,
     brightness: f32,
+    // Above 0.5: the highlight shoulder (imagespace.rs, nvforever lights.rs soft_tonemap).
+    soft: f32,
+    // NVR Hikikomori night ImageAdjust: x brightness, y contrast, z saturation, w strength.
+    adjust: vec4<f32>,
     blur: f32,
     time: f32,
     sharp: f32,
@@ -104,6 +108,15 @@ fn radial_amount(uv: vec2<f32>, centre: vec2<f32>) -> f32 {
     return grade.radial.x * up * down;
 }
 
+// The highlight shoulder of the image-space grade: below the knee unchanged, above it a
+// soft exponential approach to 1. The Strip's NVTheStripNightIS multiplies the picture by
+// 1.6 after tonemapping; with a hard clamp that turned every lit facade into flat white.
+fn soft_display(c: vec3<f32>) -> vec3<f32> {
+    let knee = 0.75;
+    let over = max(c - vec3(knee), vec3(0.0));
+    return min(c, vec3(knee)) + (1.0 - knee) * (vec3(1.0) - exp(-over / (1.0 - knee)));
+}
+
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let src = textureSample(screen, screen_sampler, in.uv);
@@ -134,7 +147,21 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         c = mix(c, lum * grade.tint.rgb, grade.tint.a);
         c = c * grade.brightness;
         c = mix(vec3(grade.contrast_avg_lum), c, grade.contrast);
-        c = clamp(c, vec3(0.0), vec3(1.0));
+        if grade.soft > 0.5 {
+            c = soft_display(max(c, vec3(0.0)));
+        } else {
+            c = clamp(c, vec3(0.0), vec3(1.0));
+        }
+        // NVR Hikikomori night ImageAdjust, blended by its Strength. This is the simple
+        // brightness/contrast/saturation part; the preset's dark/light colour split is not
+        // modelled (imagespace.rs `night_adjust`).
+        if grade.adjust.w > 0.0 {
+            let l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            var a = mix(vec3(l), c, grade.adjust.z);
+            a = (a - vec3(0.5)) * grade.adjust.y + vec3(0.5);
+            a = max(a * grade.adjust.x, vec3(0.0));
+            c = mix(c, a, clamp(grade.adjust.w, 0.0, 1.0));
+        }
     }
     // VATS mode: the amber grade left of the swipe's edge, the band riding the edge, the
     // wash over the whole screen.

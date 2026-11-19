@@ -66,7 +66,7 @@ impl Plugin for StealthFieldPlugin {
         app.init_resource::<StealthField>()
             .init_resource::<ActorFields>()
             .add_systems(Update, apply.after(nvf_play::player::BodySet).after(crate::pipboy_arm::show_screen))
-            .add_systems(PostUpdate, apply_actors);
+            .add_systems(Update, apply_actors.in_set(nvf_play::PlaySet::Sync));
     }
 }
 

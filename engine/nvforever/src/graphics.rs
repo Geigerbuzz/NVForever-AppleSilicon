@@ -798,6 +798,7 @@ fn apply(
     let fsr_changed = done.as_ref().is_none_or(|(_, _, _, effective, _)| effective.fsr() != fsr);
     let dlss_changed = done.as_ref().is_none_or(|(_, _, _, effective, _)| effective.dlss() != dlss);
     *done = Some((*g, msaa.0, fsr_support.0, upscaler, entities));
+    let hdr_chain = crate::lights::hdr_chain();
     for (cam, cam_msaa, ..) in &cams {
         let mut e = commands.entity(cam);
         if g.ambient_occlusion {
@@ -806,17 +807,22 @@ fn apply(
             e.remove::<AmbientOcclusion>();
         }
         // FSR already runs its own RCAS sharpening; do not sharpen the picture twice.
-        if g.bloom || (g.sharpen && fsr.is_none()) {
-            e.insert(PostEffects::new(g.bloom, g.sharpen && fsr.is_none()));
+        // In the HDR chain the bloom is Bevy's mip chain on the linear view; DICE puts
+        // its bloom back after the tonemapper (the HDR bloom would see the pre-normalized
+        // display-value target). This pass keeps sharpening in every case.
+        let post_bloom = g.bloom && (!hdr_chain || crate::lights::dice_mode());
+        if post_bloom || (g.sharpen && fsr.is_none()) {
+            e.insert(PostEffects::new(post_bloom, g.sharpen && fsr.is_none()));
         } else {
             e.remove::<PostEffects>();
         }
         // The light glow: an HDR main view (values over 1 kept until the tonemapper) and
         // Bevy's energy-conserving bloom on it, its strength and the bright pass's set
-        // every frame from the image space (post.rs `image_space_glow`). The enhanced
-        // Bloom adds to it (owner's playtest 2026-10-25: with Bloom on, the Strip's neon
-        // had no glow at all).
-        if g.glow {
+        // every frame from the image space (post.rs `image_space_glow`). The HDR chain
+        // uses it as the single bloom, with the preset's strength. The enhanced Bloom adds
+        // to it in the old LDR chain (owner's playtest 2026-10-25: with Bloom on, the
+        // Strip's neon had no glow at all).
+        if g.glow || hdr_chain {
             e.insert((bevy::camera::Hdr, crate::post::glow_bloom(), crate::post::ImageSpaceGlow));
         } else {
             e.remove::<(bevy::post_process::bloom::Bloom, bevy::camera::Hdr, crate::post::ImageSpaceGlow)>();
@@ -825,13 +831,15 @@ fn apply(
             e.insert(bevy::camera::Hdr);
         }
         // Eye adaptation (eye_adapt.rs) and the bright pass need the HDR view; each has
-        // its own switch.
-        if g.glow && g.eye_adaptation {
+        // its own switch. The DICE path replaces the curve with a fixed exposure, so it
+        // must stay even when the player's Eye Adaptation switch is off.
+        if (g.eye_adaptation || crate::lights::dice_mode()) && (g.glow || hdr_chain) {
             e.insert(crate::eye_adapt::auto_exposure(&eye));
         } else {
             e.remove::<bevy::post_process::auto_exposure::AutoExposure>();
         }
-        if g.glow && g.neon_glow {
+        // The old LDR chain's second HDR bloom; the HDR chain uses Bevy's mip chain alone.
+        if g.glow && g.neon_glow && !hdr_chain {
             e.insert(crate::post::BrightPass::default());
         } else {
             e.remove::<crate::post::BrightPass>();

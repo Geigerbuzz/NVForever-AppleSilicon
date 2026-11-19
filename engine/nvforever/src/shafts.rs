@@ -74,8 +74,20 @@ impl Plugin for ShaftsPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .add_systems(RenderStartup, init_pipelines)
-            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
-            .add_systems(
+            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources));
+        if crate::lights::hdr_chain() {
+            // Linear HDR: after SSAO and the bloom mip chain, before the tonemapper.
+            render_app.add_systems(
+                Core3d,
+                shafts_pass
+                    .in_set(Core3dSystems::PostProcess)
+                    .after(crate::ssao::ao_pass)
+                    .after(bevy::post_process::bloom::bloom)
+                    .before(tonemapping)
+                    .before(crate::imagespace::blur_pass),
+            );
+        } else {
+            render_app.add_systems(
                 Core3d,
                 shafts_pass
                     .in_set(Core3dSystems::PostProcess)
@@ -86,6 +98,7 @@ impl Plugin for ShaftsPlugin {
                     .after(bevy::anti_alias::smaa::smaa)
                     .before(crate::imagespace::blur_pass),
             );
+        }
     }
 }
 

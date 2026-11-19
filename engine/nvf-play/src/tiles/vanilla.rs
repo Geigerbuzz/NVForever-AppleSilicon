@@ -320,12 +320,12 @@ pub fn root_drawn(ui: &Ui, menu: TileId) -> bool {
 #[allow(clippy::type_complexity)]
 pub(crate) fn hide_hand_built(
     menus: Res<TileMenus>,
-    game_view: Res<crate::game_view::GameView>,
+    script: Res<crate::script::ScriptState>,
     mut nodes: Query<&mut Visibility, (Or<(With<DrawnByTiles>, With<EnemyPiece>, With<WordsRoot>, With<LimbRoot>, With<MeterRoot>, With<PromptTexts>, With<MessagesArea>, With<QuestArea>, With<BreathRoot>)>, Without<SubtitlesArea>)>,
     mut subtitles: Query<&mut Visibility, With<SubtitlesArea>>,
 ) {
-    let ui = game_view.latest().map_or(crate::game_view::UiView::default(), |v| v.ui);
-    let hide = hide(*menus, ui.hud, ui.hud_drawn);
+    let menu = script.rt.as_ref().filter(|rt| rt.game.ui_files.is_some()).and_then(|rt| rt.game.ui_tree.menu(super::draw::HUD_MENU).map(|m| (&rt.game.ui_tree, m)));
+    let hide = hide(*menus, menu.is_some(), menu.is_some_and(|(ui, m)| root_drawn(ui, m)));
     // Before any early return: the area has no drawer of its own to show it again, so
     // it would stay hidden once the tree lost the menu (a load's rebuild).
     subtitles.iter_mut().for_each(|mut v| {

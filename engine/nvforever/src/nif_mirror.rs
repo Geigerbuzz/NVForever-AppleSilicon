@@ -32,7 +32,10 @@ impl Plugin for NifMirrorPlugin {
     fn build(&self, app: &mut App) {
         attach_model_probe::install(app);
         crate::nif_attachments::install(app);
-        app.add_systems(PostUpdate, (crate::nif_attachments::produce, mirror).chain().before(TransformSystems::Propagate));
+        // In `PlaySet::Sync`, at the end of `Update`: the nodes it edits are propagated in
+        // `PostUpdate` as before, and the runtime can go to the simulation worker after it
+        // (the mirror reads and writes `Game`; nothing in `PostUpdate` may).
+        app.add_systems(Update, (crate::nif_attachments::produce, mirror).chain().in_set(nvf_play::PlaySet::Sync));
     }
 }
 

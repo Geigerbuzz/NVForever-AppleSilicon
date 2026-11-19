@@ -407,6 +407,7 @@ pub struct PipelineStats {
     pub submitted: u64,
     pub joined: u64,
     pub late_joins: u64,
+    pub misses: u64,
     pub dropped_snapshots: u64,
     pub last_work_ms: f64,
     pub last_wait_ms: f64,
@@ -442,6 +443,7 @@ impl PipelineStats {
         self.max_wait_ms = self.max_wait_ms.max(ms);
         if ms > 0.05 {
             self.late_joins += 1;
+            self.misses += 1;
         }
     }
 }

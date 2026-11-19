@@ -141,9 +141,6 @@ pub struct FunctionTable {
     /// console's), by lower-case name and alias: their parameters, for the compiler's
     /// extender grammar (docs/spec-notes/script-compiler.md).
     pub unnumbered: HashMap<String, Unnumbered>,
-    /// The opcodes [`FunctionTable::functions`] holds, for the interpreter's per-call
-    /// "is this opcode known" test (a bit per u16 opcode, built once).
-    known: Vec<bool>,
     by_name: HashMap<String, u16>,
 }
 
@@ -384,26 +381,11 @@ impl FunctionTable {
                 }
             }
         }
-        // The interpreter's per-call opcode test (`contains`): one bit per u16 opcode.
-        t.known = vec![false; 1 << 16];
-        for &op in t.functions.keys() {
-            t.known[op as usize] = true;
-        }
         Ok(t)
     }
 
     pub fn get(&self, opcode: u16) -> Option<&Function> {
         self.functions.get(&opcode)
-    }
-
-    /// Whether the table has `opcode`: the interpreter's fast path over [`Self::get`]
-    /// (the same answer, one bit test instead of a map probe).
-    pub fn contains(&self, opcode: u16) -> bool {
-        match self.known.get(opcode as usize) {
-            Some(&known) => known,
-            // A table built by hand in a test has no bit set yet: ask the map.
-            None => self.functions.contains_key(&opcode),
-        }
     }
 
     /// Opcode of a function by name, alias or observed spelling (case-insensitive).

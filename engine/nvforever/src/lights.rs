@@ -22,9 +22,24 @@ const PBR_LIGHTING: &str = "embedded://bevy_pbr/render/pbr_lighting.wesl";
 /// Bevy's attenuation: windowed inverse square [observed: bevy_pbr 0.20.1].
 const BEVY_ATTENUATION: &str = "return getRangeFalloff(distanceSquare, inverseRangeSquared) * 1.0 / max(distanceSquare, 0.0001);";
 
-/// The game's attenuation: 1 − (d / radius)², clamped [hypothesis: shape to calibrate
-/// against in-game captures; the LIGH falloff exponent, 1 for most lights, is not used].
+/// The game's attenuation for the volumetric pass: 1 − (d / radius)², clamped. Point and
+/// spot lights use [`GAME_FALLOFF`], which also applies the LIGH falloff exponent; the
+/// volumetric pass has no per-light exponent to read.
 const GAME_ATTENUATION: &str = "return saturate(1.0 - distanceSquare * inverseRangeSquared);";
+
+/// The game's point/spot attenuation: (1 − d / radius) raised to the LIGH DATA "Falloff
+/// Exponent" [hypothesis: the GECK's exponent is on the linear normalized distance, which
+/// makes a pool peaked at the lamp; the squared form this replaced was flat near the lamp
+/// and washed a wide plateau of facade and ground white]. The exponent rides in the point
+/// light's `radius` uniform (`position_radius.w`), a value no shadow path reads here; the
+/// radius itself stays in `color_inverse_square_range.w`.
+const GAME_FALLOFF_HELPER: &str = "// NVForever (nvforever lights.rs GAME_FALLOFF): (1 - d/r)^falloff.
+fn nvf_game_falloff(distanceSquare: f32, inverseRangeSquared: f32, exponent: f32) -> f32 {
+    let d = sqrt(max(distanceSquare, 0.0) * max(inverseRangeSquared, 0.0));
+    return pow(saturate(1.0 - d), max(exponent, 1.0));
+}
+
+";
 
 /// The embedded asset path under which bevy_pbr registers `bevy_pbr::pbr_functions`.
 const PBR_FUNCTIONS: &str = "embedded://bevy_pbr/render/pbr_functions.wesl";
@@ -48,6 +63,15 @@ fn nvf_display_lighting() -> bool {
     return view_bindings::lights.ambient_color.a < 0.0;
 }
 
+// The game's point/spot attenuation: (1 - d / r)^exponent, as the LIGH DATA falloff
+// exponent. The exponent rides in the light's radius uniform (`position_radius.w`,
+// nvforever lights.rs GAME_FALLOFF); the range stays in color_inverse_square_range.w.
+@if(!PREPASS_FRAGMENT)
+fn nvf_game_falloff(distanceSquare: f32, inverseRangeSquared: f32, exponent: f32) -> f32 {
+    let d = sqrt(max(distanceSquare, 0.0) * max(inverseRangeSquared, 0.0));
+    return pow(saturate(1.0 - d), max(exponent, 1.0));
+}
+
 // A clustered point or spot light's diffuse light on a surface at P facing N, as display
 // values: colour × fade × attenuation × N.L (the uniform holds colour × fade × pi × light
 // unit, nvforever lights.rs `lumens`).
@@ -56,7 +80,7 @@ fn nvf_point_display(light_id: u32, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
     let light = &view_bindings::clustered_lights.data[light_id];
     let to_light = (*light).position_radius.xyz - P;
     let d2 = dot(to_light, to_light);
-    let attenuation = lighting::getDistanceAttenuation(d2, (*light).color_inverse_square_range.w);
+    let attenuation = nvf_game_falloff(d2, (*light).color_inverse_square_range.w, (*light).position_radius.w);
     let n_dot_l = saturate(dot(N, to_light * inverseSqrt(max(d2, 0.0001))));
     return (*light).color_inverse_square_range.rgb * (attenuation * n_dot_l * view_bindings::view.exposure / 3.14159265);
 }
@@ -136,8 +160,12 @@ const DISPLAY_EDITS: [(&str, &str); 7] = [
         "    if nvf_display {
         let nvf_ambient = view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure * diffuse_occlusion;
         let nvf_sum = max(nvf_weights.x * nvf_ambient + nvf_weights.y * nvf_direct, vec3(0.0));
-        // Held to 1 per channel, as the original's lit colour is (lights.rs GAME_CLIP).
-        direct_light += min(diffuse_color * pow(nvf_sum, vec3(2.2)), vec3(1.0)) / view_bindings::view.exposure;
+        // Over-range light goes on to the tonemap, whose shoulder (lights.rs GAME_CLIP)
+        // keeps the highlight's colour and detail instead of clipping the whole surface
+        // flat. The original's picture clips too; this is what stops a lit facade from
+        // turning into one white card under a mod's key light. In the HDR/DICE chain the
+        // sum stays scene-linear; only the LDR chain divides by the physical exposure.
+        direct_light += diffuse_color * pow(nvf_sum, vec3(2.2)) / view_bindings::view.exposure;
     }
 
     // Total light\n",
@@ -194,13 +222,200 @@ const BEVY_TONY: &str = "} @elif(TONEMAP_METHOD_TONY_MC_MAPFACE) {\n    color = 
 /// the eye adaptation's exposure (eye_adapt.rs), which Bevy applies in that pass.
 const GAME_CLIP: &str = "} @elif(TONEMAP_METHOD_TONY_MC_MAPFACE) {\n    color = min(color, vec3(1.0));";
 
+/// [`GAME_CLIP`] with a soft shoulder above 0.75 (the enhanced default; `NVF_TONEMAP=clip`
+/// restores the hard clip): a lit facade under a mod's key light keeps its texture and
+/// colour into the highlight instead of turning one flat white card, and neon's core
+/// keeps a gradient. The strip's night image space then multiplies the picture by 1.6
+/// (NVTheStripNightIS Cinematic Brightness Add); a hard clip at 1 would throw away
+/// everything the grade was about to lift.
+const GAME_SOFT_CLIP: &str = "} @elif(TONEMAP_METHOD_TONY_MC_MAPFACE) {\n    // NVForever (nvforever lights.rs GAME_SOFT_CLIP): a shoulder above 0.75, C1 at the knee.
+    let nvf_knee = 0.75;
+    let nvf_over = max(color - vec3(nvf_knee), vec3(0.0));
+    color = min(color, vec3(nvf_knee)) + (1.0 - nvf_knee) * (vec3(1.0) - exp(-nvf_over / (1.0 - nvf_knee)));";
+
+/// The Hikikomori NVR `TheStrip` night tonemapping data (`TonemappingMode = 10`, DICE).
+/// These are the preset's values; the DICE formula below is implemented independently
+/// from DICE's published curve (not copied from NVR's GPL source). Two values are adapted
+/// to this engine's buffer: NVR linearizes its gamma-space game buffer with 1.9 and
+/// gamma-encodes the result with 2.2; our display-value sum is already linear and the
+/// image-space pass does the sRGB conversion, so the engine defaults are 1.0/1.0.
+/// The preset's literal values remain available through the `NVF_DICE_*` overrides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiceSettings {
+    pub exposure: f32,
+    pub linearization: f32,
+    pub saturation: f32,
+    pub gamma: f32,
+    pub contrast: f32,
+    pub brightness: f32,
+    pub white: f32,
+    pub shoulder: f32,
+    pub pre_brightness: f32,
+}
+
+impl Default for DiceSettings {
+    fn default() -> Self {
+        DiceSettings { exposure: 1.0, linearization: 1.0, saturation: 1.0, gamma: 1.0, contrast: 0.7, brightness: 0.7, white: 1.0, shoulder: 1.0, pre_brightness: 8.0 }
+    }
+}
+
+fn env_f32(name: &str, default: f32) -> f32 {
+    std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(default)
+}
+
+impl DiceSettings {
+    /// `TheStrip.ini` Main: 4.09 exposure, 1.321 gamma, 1.25 linearization, 0.95
+    /// saturation, 0.475 contrast, 0.7 brightness, 0.8 white point. The engine keeps
+    /// linearization/gamma at 1.0 because its buffer is already linear and the image-space
+    /// pass does sRGB; `NVF_DICE_LINEARIZATION` / `NVF_DICE_GAMMA` reproduce them.
+    pub fn main() -> Self {
+        DiceSettings { exposure: 4.09, linearization: 1.0, saturation: 0.95, gamma: 1.0, contrast: 0.475, brightness: 0.7, white: 0.8, shoulder: 1.0, pre_brightness: 1.6 }
+    }
+
+    /// `TheStrip.ini` Night: 1.0 exposure, 2.2 gamma, 1.9 linearization, 1.0 saturation,
+    /// 0.7 contrast, 0.7 brightness, 1.0 white point (same buffer adaptation as [`main`]).
+    pub fn night() -> Self {
+        DiceSettings { exposure: 1.0, linearization: 1.0, saturation: 1.0, gamma: 1.0, contrast: 0.7, brightness: 0.7, white: 1.0, shoulder: 1.0, pre_brightness: 8.0 }
+    }
+
+    /// `NVF_DICE_PROFILE=main|night` (default night), with the `NVF_DICE_*` overrides.
+    pub fn from_env() -> Self {
+        let profile = std::env::var("NVF_DICE_PROFILE").unwrap_or_default().to_ascii_lowercase();
+        let d = if profile == "main" || profile == "day" { DiceSettings::main() } else { DiceSettings::night() };
+        DiceSettings {
+            exposure: env_f32("NVF_DICE_EXPOSURE", d.exposure),
+            linearization: env_f32("NVF_DICE_LINEARIZATION", d.linearization),
+            saturation: env_f32("NVF_DICE_SATURATION", d.saturation),
+            gamma: env_f32("NVF_DICE_GAMMA", d.gamma),
+            contrast: env_f32("NVF_DICE_CONTRAST", d.contrast),
+            brightness: env_f32("NVF_DICE_BRIGHTNESS", d.brightness),
+            white: env_f32("NVF_DICE_WHITE", d.white),
+            shoulder: env_f32("NVF_DICE_SHOULDER", d.shoulder),
+            pre_brightness: env_f32("NVF_DICE_PRE_BRIGHTNESS", d.pre_brightness),
+        }
+    }
+}
+
+/// DICE helpers inserted in front of Bevy's `tone_mapping` (WGSL has no nested
+/// functions). The placeholders are replaced with [`DiceSettings`] at patch time.
+const DICE_HELPERS: &str = r#"
+const NVF_DICE_CONTRAST: f32 = $CONTRAST;
+const NVF_DICE_BRIGHTNESS: f32 = $BRIGHTNESS;
+const NVF_DICE_WHITE: f32 = $WHITE;
+const NVF_DICE_SHOULDER: f32 = $SHOULDER;
+
+fn nvf_dice_luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// DICE's highlight shoulder: linear below `start`, exponential compression toward
+// `max_out` above it. The curve is from DICE's published presentation; this is an
+// independent implementation, not a copy of NVR's GPL HLSL.
+fn nvf_dice_compress(v: f32, max_out: f32, start: f32, contrast: f32) -> f32 {
+    if (v <= start) {
+        return v;
+    }
+    let x = (v - start) / max(max_out - start, 1e-6);
+    return start + (max_out - start) * (1.0 - exp(-x * max(contrast, 0.01)));
+}
+
+fn nvf_dice(c: vec3<f32>) -> vec3<f32> {
+    let l = max(nvf_dice_luma(c), 1e-6);
+    let max_out = NVF_DICE_WHITE / max(NVF_DICE_BRIGHTNESS, 1e-4);
+    let start = max(NVF_DICE_SHOULDER, 0.0) * 0.01 * max_out;
+    let compressed = nvf_dice_compress(l, max_out, start, NVF_DICE_CONTRAST);
+    return c * (compressed / l);
+}
+"#;
+
+/// The DICE branch replacing Bevy's Tony McMapface arm. The `}` closes the preceding
+/// `@elif` arm, exactly as [`BEVY_TONY`] does.
+const DICE_BRANCH: &str = r#"} @elif(TONEMAP_METHOD_TONY_MC_MAPFACE) {
+    var nvf_d = max(color, vec3(0.0));
+    nvf_d = nvf_d * pow(2.0, -color_grading.exposure);
+    nvf_d = pow(nvf_d, vec3($LINEARIZATION));
+    let nvf_l = nvf_dice_luma(nvf_d);
+    nvf_d = mix(vec3(nvf_l), nvf_d, $SATURATION);
+    nvf_d = nvf_d * $EXPOSURE;
+    nvf_d = nvf_d * $PRE_BRIGHTNESS;
+    nvf_d = nvf_dice(nvf_d);
+    if ($GAMMA != 1.0) {
+        nvf_d = pow(max(nvf_d, vec3(0.0)), vec3(1.0 / $GAMMA));
+    }
+    color = nvf_d;
+"#;
+
+/// Set when `NVF_TONEMAP=dice` is in place; eye_adapt.rs then uses a fixed exposure curve
+/// and imagespace.rs adds the preset's night image adjustment.
+static DICE_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Fill the `$NAME` placeholders of a DICE template with the preset values.
+fn fill_dice(template: &str, d: DiceSettings) -> String {
+    let mut out = template.to_string();
+    for (key, value) in [
+        ("$EXPOSURE", d.exposure),
+        ("$LINEARIZATION", d.linearization),
+        ("$SATURATION", d.saturation),
+        ("$GAMMA", d.gamma),
+        ("$CONTRAST", d.contrast),
+        ("$BRIGHTNESS", d.brightness),
+        ("$WHITE", d.white),
+        ("$SHOULDER", d.shoulder),
+        ("$PRE_BRIGHTNESS", d.pre_brightness),
+    ] {
+        out = out.replace(key, &format!("{value:.6}"));
+    }
+    out
+}
+
+/// Whether the DICE night path is active.
+pub fn dice_mode() -> bool {
+    DICE_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The enhanced chain's linear-HDR reorder (`NVF_HDR_CHAIN=1`, implied by
+/// `NVF_TONEMAP=dice`). With it, SSAO and god rays run before the tonemapper and the HDR
+/// bloom is Bevy's mip chain; `NVF_HDR_CHAIN=0` keeps the old LDR order for an A/B.
+pub fn hdr_chain() -> bool {
+    static HDR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HDR.get_or_init(|| {
+        if let Ok(v) = std::env::var("NVF_HDR_CHAIN") {
+            if matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no") {
+                return false;
+            }
+            if matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes") {
+                return true;
+            }
+        }
+        std::env::var("NVF_TONEMAP").is_ok_and(|v| v.eq_ignore_ascii_case("dice"))
+    })
+}
+
+/// The exposure (log2) that cancels Bevy's physical camera exposure, so a display-value
+/// lighting sum reaches the tonemapper unchanged. Fixed at the camera's default EV100.
+pub fn fixed_exposure_log2() -> f32 {
+    // `NVF_DICE_FIXED_LOG2` overrides the baseline for the exposure sweep. The scene-linear
+    // DICE chain needs 0 (the light sum is already display-linear); only the LDR path
+    // cancels Bevy's physical exposure.
+    env_f32("NVF_DICE_FIXED_LOG2", -(bevy::camera::Exposure::default().exposure()).log2())
+}
+
 /// Set once the clip is in place (`NVF_TONEMAP=tony` keeps Bevy's curve, a test aid);
 /// sky.rs then leaves out its inverse of Tony McMapface.
 static CLIP_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the tonemap's shoulder (the enhanced default, or `NVF_TONEMAP=soft`) is in
+/// place; the image-space grade reads it so its brightness/contrast do not hard-clip what
+/// the shoulder just preserved.
+static SOFT_CLIP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the main view shows display values clipped (see [`GAME_CLIP`]).
 pub fn display_clip() -> bool {
     CLIP_INSTALLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the main view uses the soft shoulder ([`GAME_SOFT_CLIP`]).
+pub fn soft_tonemap() -> bool {
+    SOFT_CLIP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Bevy's shader text with Windows line ends made `\n`: the patches' anchors are written
@@ -233,14 +448,24 @@ struct TonemapShader {
 }
 
 /// Once Bevy's tonemapping functions have loaded, swap Tony McMapface's curve for the
-/// clip; the sky system is told to set its colours again.
-fn patch_clip(mut state: ResMut<TonemapShader>, mut shaders: ResMut<Assets<Shader>>, sky: Option<ResMut<crate::sky::SkyState>>) {
+/// display clip (vanilla) or shoulder (enhanced); the sky system is told to set its
+/// colours again.
+fn patch_clip(
+    mut state: ResMut<TonemapShader>,
+    mut shaders: ResMut<Assets<Shader>>,
+    sky: Option<ResMut<crate::sky::SkyState>>,
+    graphics: Option<Res<crate::graphics::Graphics>>,
+) {
     if state.patched {
         return;
     }
     let Some(shader) = shaders.get(&state.handle) else { return };
     state.patched = true;
-    if std::env::var("NVF_TONEMAP").is_ok_and(|v| v.eq_ignore_ascii_case("tony")) {
+    // Enhanced (bloom is on) defaults to the shoulder; vanilla/parity and tests keep the
+    // hard display clip. `NVF_TONEMAP=clip|soft|tony` forces either for an A/B.
+    let enhanced = graphics.as_deref().is_none_or(|g| g.bloom);
+    let mode = std::env::var("NVF_TONEMAP").unwrap_or_else(|_| if enhanced { "soft".into() } else { "clip".into() }).to_ascii_lowercase();
+    if mode == "tony" {
         info!("lights: NVF_TONEMAP=tony, the main view keeps Tony McMapface");
         return;
     }
@@ -253,13 +478,36 @@ fn patch_clip(mut state: ResMut<TonemapShader>, mut shaders: ResMut<Assets<Shade
         error!("{TONEMAPPING_SHARED}: Tony McMapface not found (Bevy changed?); the main view keeps it");
         return;
     }
-    let patched = crate::fog::with_source(shader, source.replace(BEVY_TONY, GAME_CLIP));
+    let dice = mode == "dice";
+    let soft = mode == "soft" || dice;
+    let (replacement, helpers) = if dice {
+        let settings = DiceSettings::from_env();
+        (fill_dice(DICE_BRANCH, settings), Some(fill_dice(DICE_HELPERS, settings)))
+    } else {
+        (if soft { GAME_SOFT_CLIP } else { GAME_CLIP }.to_string(), None)
+    };
+    // WGSL functions cannot be nested: the DICE helpers go in front of `tone_mapping`.
+    let source = match helpers {
+        Some(h) => source.replacen("fn tone_mapping(", &format!("{h}\nfn tone_mapping("), 1),
+        None => source,
+    };
+    let patched = crate::fog::with_source(shader, source.replace(BEVY_TONY, &replacement));
     let _ = shaders.insert(&state.handle, patched);
     CLIP_INSTALLED.store(true, std::sync::atomic::Ordering::Relaxed);
+    SOFT_CLIP.store(soft, std::sync::atomic::Ordering::Relaxed);
+    DICE_MODE.store(dice, std::sync::atomic::Ordering::Relaxed);
     if let Some(mut sky) = sky {
         sky.refresh();
     }
-    info!("lights: display values shown clipped (in Tony McMapface's place)");
+    if dice {
+        let d = DiceSettings::from_env();
+        info!(
+            "lights: NVF_TONEMAP=dice, DICE night tonemap (exposure {:.2}, linearization {:.2}, contrast {:.2}, brightness {:.2}, white {:.2}, shoulder {:.2})",
+            d.exposure, d.linearization, d.contrast, d.brightness, d.white, d.shoulder
+        );
+    } else {
+        info!("lights: display values shown {} (NVF_TONEMAP={})", if soft { "soft-clipped above 0.75" } else { "clipped" }, if soft { "soft" } else { "clip" });
+    }
 }
 
 #[derive(Resource)]
@@ -472,6 +720,10 @@ fn patch_attenuation(mut state: ResMut<LightingShader>, mut shaders: ResMut<Asse
         return;
     }
     let mut patched = source.replace(BEVY_ATTENUATION, GAME_ATTENUATION);
+    // Point/spot lights use the data's falloff exponent, while the volumetric pass keeps
+    // the squared form above. `replacen` before the specular edits so their anchor still
+    // sees exactly one `fn getDistanceAttenuation(`.
+    patched = patched.replacen("fn getDistanceAttenuation(", &format!("{GAME_FALLOFF_HELPER}fn getDistanceAttenuation("), 1);
     if SPECULAR_EDITS.iter().all(|(from, _)| patched.matches(from).count() == 1) {
         for (from, to) in SPECULAR_EDITS {
             patched = patched.replace(from, to);
@@ -517,7 +769,7 @@ const FRESNEL_EDIT: (&str, &str) = (
     let F = select(fresnel(F0, LdotH), F0, view_bindings::lights.ambient_color.a < 0.0);",
 );
 
-const SPECULAR_EDITS: [(&str, &str); 3] = [
+const SPECULAR_EDITS: [(&str, &str); 4] = [
     (
         "fn getDistanceAttenuation(",
         "// NVForever (nvforever lights.rs SPECULAR_EDITS): a light's colour uniform as linear light;
@@ -531,6 +783,10 @@ fn nvf_light_colour(c: vec3<f32>) -> vec3<f32> {
 }
 
 fn getDistanceAttenuation(",
+    ),
+    (
+        "let rangeAttenuation = getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);",
+        "let rangeAttenuation = nvf_game_falloff(distance_square, (*light).color_inverse_square_range.w, (*light).position_radius.w);",
     ),
     (
         "    return color_times_NdotL * (*light).color_inverse_square_range.rgb *
@@ -595,6 +851,10 @@ pub fn spawn_light(
     let color = display_color(shown);
     let driven = placed.emittance.and_then(|x| emittance.light(world, x, LinearRgba::rgb(shown[0], shown[1], shown[2])));
     let intensity = lumens(l.fade.max(0.0) * scale, crate::sky::light_unit());
+    // The LIGH DATA falloff exponent rides in Bevy's light radius uniform
+    // (`position_radius.w`), which no shadow or soft-shadow path reads here; the actual
+    // range stays in `color_inverse_square_range.w` (nvforever lights.rs GAME_FALLOFF).
+    let falloff = l.falloff_exponent.clamp(1.0, 4.0);
     let radius = if matches!(LightMotion::of(l.flags), Some(LightMotion::Flicker | LightMotion::FlickerSlow)) { radius * FLAME_REACH } else { radius };
     let t = Transform::from_translation(at);
     // Lights out of step with each other: a phase from the reference.
@@ -605,7 +865,7 @@ pub fn spawn_light(
         let a = (l.fov.clamp(1.0, 179.0) / 2.0).to_radians();
         // Spot lights point down their reference's -z [hypothesis].
         let mut e = commands.spawn((
-            SpotLight { color, intensity, range: radius, outer_angle: a, inner_angle: a * 0.8, shadow_maps_enabled: false, ..default() },
+            SpotLight { color, intensity, range: radius, radius: falloff, outer_angle: a, inner_angle: a * 0.8, shadow_maps_enabled: false, ..default() },
             t.looking_to(-Vec3::Z, Vec3::Y),
             RefVisual(placed.form_id),
             ChildOf(cell_e),
@@ -620,7 +880,7 @@ pub fn spawn_light(
             e.insert(m);
         }
     } else {
-        let mut e = commands.spawn((PointLight { color, intensity, range: radius, shadow_maps_enabled: false, ..default() }, t, RefVisual(placed.form_id), ChildOf(cell_e)));
+        let mut e = commands.spawn((PointLight { color, intensity, range: radius, radius: falloff, shadow_maps_enabled: false, ..default() }, t, RefVisual(placed.form_id), ChildOf(cell_e)));
         if let Some(d) = driven {
             e.insert(d);
         }
@@ -637,6 +897,16 @@ pub fn spawn_light(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dice_template_fills_every_value() {
+        let branch = fill_dice(DICE_BRANCH, DiceSettings::default());
+        let helpers = fill_dice(DICE_HELPERS, DiceSettings::default());
+        assert!(!branch.contains('$'), "{branch}");
+        assert!(!helpers.contains('$'), "{helpers}");
+        assert!(branch.contains("0.700000"), "{branch}");
+        assert!(helpers.contains("NVF_DICE_CONTRAST"), "{helpers}");
+    }
 
     #[test]
     fn flicker_and_pulse_stay_within_the_light() {

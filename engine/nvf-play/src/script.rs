@@ -269,19 +269,6 @@ pub struct ScriptState {
     /// The tick the previous frame's worker ran, waiting for `PlaySet::Scripts` to apply
     /// its event effects (one frame of script latency).
     pub pending: Option<pipeline::TickOutcome>,
-    /// The events of the last tick that still need their log lines and trace lines: a
-    /// later system writes them ([`drain_event_log`]), so the formatting and the tracing
-    /// layers are not part of `run_scripts`.
-    pending_log: Option<PendingLog>,
-}
-
-/// What [`drain_event_log`] writes: a tick's events, the times the trace's lines carry,
-/// and the test aids' lines.
-struct PendingLog {
-    events: Vec<fnv_game::trace::Event>,
-    t: f64,
-    gt: f64,
-    aid_lines: Vec<serde_json::Value>,
 }
 
 /// A save's game snapshot for the runtime to restore when it is made (`crate::save`).
@@ -423,7 +410,7 @@ impl ScriptState {
         let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None, pipeline: None, pending: None, pending_log: None }
+        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None, pipeline: None, pending: None }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -638,7 +625,6 @@ fn apply_tick_outcome(
     play: &PlayWorld,
     sim: &SimState,
     location: Location,
-    view: &mut crate::game_view::GameView,
     hud: &mut ScriptHud,
     corner: &mut crate::corner_messages::CornerMessages,
     quest_lines: &mut crate::quest_messages::QuestMessages,
@@ -652,8 +638,8 @@ fn apply_tick_outcome(
     sit: &mut MessageWriter<crate::furniture::UseFurniture>,
     terminals: &mut MessageWriter<crate::terminal::OpenTerminal>,
 ) {
-    let ScriptState { rt: Some(rt), mod_log, pending_log, .. } = st else { return };
-    let pipeline::TickOutcome { mut events, skip, late, culled, move_fades, marked, answered_boxes, loading_menu, pushes: _pushes, script_runner, aid_lines, console_turned, ms, t, gt, ticked: _, feet, .. } = outcome;
+    let ScriptState { rt: Some(rt), trace, mod_log, .. } = st else { return };
+    let pipeline::TickOutcome { events, skip, late, culled, move_fades, marked, answered_boxes, loading_menu, pushes: _pushes, script_runner, aid_lines, console_turned, ms, t, gt, ticked: _, feet, .. } = outcome;
     pipeline::log_runs(&script_runner);
     for m in answered_boxes {
         info!("--no-messages: answered message box {m} without opening it");
@@ -695,17 +681,29 @@ fn apply_tick_outcome(
         crate::mod_log::frame(log, &mut rt.game, &events);
     }
     for e in &events {
+        log_event(rt.game.data, e);
+        crate::dialogue::log_farewell(&mut rt.game, e);
         if let EventKind::LineStarted { info, .. } = &e.kind {
             if !hud.knows_line(*info) {
                 hud.remember_line(*info, responses(play, *info));
             }
         }
     }
-    // The log lines and the trace lines are a later system's ([`drain_event_log`]):
-    // formatting them here was part of the script system's measured time, and nothing
-    // in this frame reads them.
-    debug_assert!(pending_log.is_none(), "the previous tick's log lines were not written");
-    *pending_log = Some(PendingLog { events: events.clone(), t, gt, aid_lines });
+    if let Some(log) = trace.as_mut() {
+        for l in &aid_lines {
+            log.write(l);
+        }
+        for e in &events {
+            if let Ok(mut v) = serde_json::to_value(e) {
+                v["t"] = serde_json::json!(t);
+                v["gt"] = serde_json::json!(gt);
+                log.write(&v);
+            }
+        }
+        if !events.is_empty() || !aid_lines.is_empty() {
+            let _ = log.out.flush();
+        }
+    }
     if loading_menu && !effects.iter().any(|e| matches!(e, ScriptEffect::Travel(_) | ScriptEffect::DoorTravel(_))) {
         info!("script: EnableLoadingMenu with no move of the player: no loading screen (a screen without travel is not built)");
     }
@@ -775,43 +773,6 @@ fn apply_tick_outcome(
             }
         }
     }
-    // The step's events and the state after its effects: the readers' view is published
-    // by `crate::game_view::publish`, after `run_scripts`.
-    view.record_events(std::mem::take(&mut events));
-}
-
-/// Write the last tick's log lines and trace lines ([`PendingLog`]): a system of its own
-/// after `run_scripts`, so their formatting and the log layers are not part of the
-/// script system's measured time. Called by `write_event_log` each frame and by
-/// [`write_final`] before the summary and the trace's last line.
-fn drain_event_log(st: &mut ScriptState) {
-    let Some(batch) = st.pending_log.take() else { return };
-    if let Some(rt) = st.rt.as_mut() {
-        for e in &batch.events {
-            log_event(rt.game.data, e);
-            crate::dialogue::log_farewell(&mut rt.game, e);
-        }
-    }
-    if let Some(log) = st.trace.as_mut() {
-        for l in &batch.aid_lines {
-            log.write(l);
-        }
-        for e in &batch.events {
-            if let Ok(mut v) = serde_json::to_value(e) {
-                v["t"] = serde_json::json!(batch.t);
-                v["gt"] = serde_json::json!(batch.gt);
-                log.write(&v);
-            }
-        }
-        if !batch.events.is_empty() || !batch.aid_lines.is_empty() {
-            let _ = log.out.flush();
-        }
-    }
-}
-
-/// [`drain_event_log`] as a system, after `run_scripts` and before the view publishes.
-fn write_event_log(mut script: ResMut<ScriptState>) {
-    drain_event_log(&mut script);
 }
 
 fn with_ray_caster<R>(phys: &mut PhysState, play: &PlayData, worldspace: u32, f: impl FnOnce() -> R) -> R {
@@ -1909,15 +1870,13 @@ impl Plugin for ScriptPlugin {
         app.insert_resource(st)
             .insert_resource(crate::pause::WorldAidClock::from_env())
             .init_resource::<crate::sim_thread::SimView>()
-            .init_resource::<crate::game_view::GameView>()
-            .init_resource::<crate::game_command::GameCommands>()
             .init_resource::<ClockScale>()
             .init_resource::<PlayerTimeScale>()
             .add_plugins((crate::script_hud::ScriptHudPlugin, crate::script_draw::ScriptDrawPlugin, crate::dialogue::DialoguePlugin))
             .add_systems(PreUpdate, pipeline::join_script_tick.before(bevy::input::InputSystems))
-            .add_systems(Update, (apply_pending_scripts, take_pending_game, crate::script_hud::menu_keys, crate::tutorial_menu::keys, run_scripts, write_event_log, crate::game_view::publish, start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done).chain().in_set(PlaySet::Scripts))
-            .add_systems(Last, (crate::aid::report, crate::query_job::report, write_final).chain())
-            .add_systems(Last, pipeline::submit_script_tick.after(write_final).after(crate::aid::report).after(crate::query_job::report));
+            .add_systems(Update, (apply_pending_scripts, take_pending_game, crate::script_hud::menu_keys, crate::tutorial_menu::keys, run_scripts, start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done).chain().in_set(PlaySet::Scripts))
+            .add_systems(PostUpdate, pipeline::submit_script_tick.before(bevy::transform::TransformSystems::Propagate))
+            .add_systems(Last, (crate::aid::report, crate::query_job::report, write_final).chain());
     }
 }
 
@@ -2174,7 +2133,6 @@ fn apply_pending_scripts(
     sim: Res<SimState>,
     location: Res<Location>,
     mut script: ResMut<ScriptState>,
-    mut view: ResMut<crate::game_view::GameView>,
     mut hud: ResMut<ScriptHud>,
     mut corner: ResMut<crate::corner_messages::CornerMessages>,
     mut quest_lines: ResMut<crate::quest_messages::QuestMessages>,
@@ -2186,7 +2144,7 @@ fn apply_pending_scripts(
 ) {
     let st = &mut *script;
     if let Some(outcome) = st.pending.take() {
-        apply_tick_outcome(st, outcome, &play, &sim, *location, &mut view, &mut hud, &mut corner, &mut quest_lines, &mut changed, &mut fades, &mut repose, &mut travel, &mut open, bindings.as_deref(), &mut screen, &mut sit, &mut terminals);
+        apply_tick_outcome(st, outcome, &play, &sim, *location, &mut hud, &mut corner, &mut quest_lines, &mut changed, &mut fades, &mut repose, &mut travel, &mut open, bindings.as_deref(), &mut screen, &mut sit, &mut terminals);
     }
 }
 
@@ -2194,7 +2152,6 @@ fn apply_pending_scripts(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_scripts(
     (time, clock): (crate::pause::AidTime, Option<Res<crate::gameplay_clock::GameplayClock>>),
-    (mut view, mut queued): (ResMut<crate::game_view::GameView>, ResMut<crate::game_command::GameCommands>),
     play: Res<PlayWorld>,
     mut phys: ResMut<PhysState>,
     location: Res<Location>,
@@ -2205,35 +2162,24 @@ pub(crate) fn run_scripts(
     mut quest_lines: ResMut<crate::quest_messages::QuestMessages>,
     (mut changed, mut fades, mut repose): (MessageWriter<RefChanged>, MessageWriter<crate::fade::RefFade>, MessageWriter<crate::RefRepose>),
     mut travel: MessageWriter<TravelRequest>,
-    (mut open, mut used): (MessageWriter<OpenContainer>, MessageReader<ItemUsed>),
+    mut open: MessageWriter<OpenContainer>,
+    mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut doors, mut refused, pending_engine): UsesAndLoads,
     paused: Res<crate::pause::Paused>,
     (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
-    // and everything else the frame's mutating systems queued (`crate::game_command`).
+    // kept until the runtime runs.
     let st = &mut *script;
-    for u in used.read() {
-        queued.use_item(u.item, u.limb);
-    }
-    for command in queued.take(crate::game_command::TickPoint::BeforeTick) {
-        use crate::console::ConsoleCall;
-        use crate::game_command::GameCommand;
-        match command {
-            GameCommand::UseItem { item, limb } => st.used.push((FormId(item), limb)),
-            GameCommand::ConsoleLine { line, selected, active_quest } => st.console.push(ConsoleCall { line, selected, active_quest }),
-            GameCommand::MenuAnswer { button, how } => {
-                st.answer(button, &how);
-            }
-            // Declared for slice 2; nothing pushes them yet.
-            other => debug!("game command {other:?} is not applied in slice 1"),
-        }
+    if let Some(pipeline) = st.pipeline.as_mut() {
+        pipeline.tick_cooldown();
     }
     // The gameplay clock's frame (`gameplay_clock`, report 29): at 120 Hz one tick with
     // the frame's own time, as today; at 60 Hz the ticks that are due, and the render
     // time in menus and loading.
     let ticks = clock.as_deref().map_or(1, crate::gameplay_clock::GameplayClock::ticks_this_frame);
     let game_dt = clock.as_deref().map_or_else(|| time.delta_secs_f64(), crate::gameplay_clock::GameplayClock::game_dt);
+    st.used.extend(used.read().map(|u| (FormId(u.item), u.limb)));
     if st.rt.is_none() {
         if runtime_waits(st.held, menu_to_open.is_some()) {
             return;
@@ -2493,7 +2439,7 @@ pub(crate) fn run_scripts(
     // The one-frame pipeline: a single due tick, no script menu holding the world. A
     // two-tick frame keeps the synchronous path (the trigger update between ticks sees
     // the first tick's game state); a menu frame keeps it so the menu sees its own tick.
-    let async_tick = st.pipeline.is_some()
+    let async_tick = st.pipeline.as_ref().is_some_and(pipeline::Pipeline::offload_allowed)
         && ticks == 1
         && !rt.game.in_menu()
         && !rt.game.paused()
@@ -2711,7 +2657,7 @@ pub(crate) fn run_scripts(
             feet: player_capsule.map(|c| c.feet),
         }
     };
-    apply_tick_outcome(st, outcome, &play, &sim, *location, &mut view, &mut hud, &mut corner, &mut quest_lines, &mut changed, &mut fades, &mut repose, &mut travel, &mut open, bindings.as_deref(), &mut screen, &mut sit, &mut terminals);
+    apply_tick_outcome(st, outcome, &play, &sim, *location, &mut hud, &mut corner, &mut quest_lines, &mut changed, &mut fades, &mut repose, &mut travel, &mut open, bindings.as_deref(), &mut screen, &mut sit, &mut terminals);
 }
 
 /// The control groups scripts turned off or on this frame reach the player's controls
@@ -2849,7 +2795,6 @@ fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>
     // A tick in flight is joined first: the summary and the trace's final line are the
     // runtime's, and the worker has had the frame's render phase to finish it.
     script.drain_pipeline(&mut sim);
-    drain_event_log(&mut script);
     let st = &mut *script;
     if let (Some(log), Some(rt)) = (st.mod_log.as_mut(), st.rt.as_mut()) {
         crate::mod_log::finish(log, &mut rt.game);
@@ -2881,7 +2826,7 @@ fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>
         .collect();
     let mean = if s.frames > 0 { s.total_ms / s.frames as f64 } else { 0.0 };
     info!(
-        "scripts: {} frames, {:.3} ms per frame on average, longest {:.1} ms; {} events; {} quests running; menu {:?}, {} boxes waiting; {} empty per-frame blocks skipped; unhandled calls {}, stubbed {}",
+        "scripts: {} frames, {:.3} ms per frame on average, longest {:.1} ms; {} events; {} quests running; menu {:?}, {} boxes waiting; unhandled calls {}, stubbed {}",
         s.frames,
         mean,
         s.worst_ms,
@@ -2889,7 +2834,6 @@ fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>
         g.quests.values().filter(|q| q.running).count(),
         g.menu,
         g.boxes.len(),
-        g.empty_frame_blocks,
         g.unhandled.values().sum::<u64>(),
         g.stubbed.values().sum::<u64>()
     );
@@ -2959,7 +2903,7 @@ impl ScriptState {
             choices_passed: None,
             activate_pick: None,
         };
-        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, pending_game: None, held: false, mod_log: None, pipeline: None, pending: None, pending_log: None }
+        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, pending_game: None, held: false, mod_log: None, pipeline: None, pending: None }
     }
 
     /// The player answered the open menu: it closes after this frame's scripts.

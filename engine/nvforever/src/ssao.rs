@@ -111,9 +111,26 @@ impl Plugin for SsaoPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .add_systems(RenderStartup, init_pipelines)
-            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
-            .add_systems(Core3d, ao_pass.in_set(Core3dSystems::PostProcess).after(tonemapping).before(bevy::anti_alias::fxaa::fxaa).before(bevy::anti_alias::smaa::smaa).before(crate::imagespace::blur_pass))
-            .add_systems(Core3d, ao_before_fsr.in_set(Core3dSystems::EarlyPostProcess).before(crate::fsr::fsr_pass).before(crate::dlss::dlss_pass));
+            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources));
+        if crate::lights::hdr_chain() {
+            // Linear HDR: occlusion darkens the scene before the bloom and the tonemapper.
+            render_app.add_systems(
+                Core3d,
+                ao_pass
+                    .in_set(Core3dSystems::PostProcess)
+                    .before(bevy::post_process::bloom::bloom)
+                    .before(tonemapping)
+                    .before(bevy::anti_alias::fxaa::fxaa)
+                    .before(bevy::anti_alias::smaa::smaa)
+                    .before(crate::imagespace::blur_pass),
+            );
+        } else {
+            render_app.add_systems(
+                Core3d,
+                ao_pass.in_set(Core3dSystems::PostProcess).after(tonemapping).before(bevy::anti_alias::fxaa::fxaa).before(bevy::anti_alias::smaa::smaa).before(crate::imagespace::blur_pass),
+            );
+        }
+        render_app.add_systems(Core3d, ao_before_fsr.in_set(Core3dSystems::EarlyPostProcess).before(crate::fsr::fsr_pass).before(crate::dlss::dlss_pass));
     }
 }
 

@@ -7,7 +7,6 @@
 //! `fnv-game` implements over the Layer 4 world. Behaviour and its evidence are in
 //! docs/spec-notes/scripts.md §4.
 
-use crate::flat::{FlatBody, FlatOp, MAX_NEST};
 use crate::ir::*;
 use crate::table::FunctionTable;
 use serde::{Deserialize, Serialize};
@@ -66,54 +65,6 @@ impl Value {
             Value::Ref(f) => Some(f),
             Value::Num(x) if x >= 1.0 && x <= u32::MAX as f64 && x.fract() == 0.0 => Some(x as u32),
             Value::Num(_) => None,
-        }
-    }
-}
-
-/// The postfix expression stack of [`Vm::eval`]: the first 16 values live on the stack
-/// (a script's expressions are short), a `Vec` only takes the rest. A `Vec` per condition
-/// was a heap allocation on every `If` a per-frame block ran.
-struct Operands {
-    buf: [Value; 16],
-    len: usize,
-    spill: Vec<Value>,
-}
-
-impl Operands {
-    fn new() -> Operands {
-        Operands { buf: [Value::ZERO; 16], len: 0, spill: Vec::new() }
-    }
-
-    fn push(&mut self, v: Value) {
-        if self.len < self.buf.len() {
-            self.buf[self.len] = v;
-            self.len += 1;
-        } else {
-            self.spill.push(v);
-        }
-    }
-
-    fn pop(&mut self) -> Option<Value> {
-        if let Some(v) = self.spill.pop() {
-            return Some(v);
-        }
-        if self.len == 0 {
-            return None;
-        }
-        self.len -= 1;
-        Some(self.buf[self.len])
-    }
-
-    fn len(&self) -> usize {
-        self.len + self.spill.len()
-    }
-
-    /// The one value left (after a [`Self::len`] of 1).
-    fn only(&self) -> Value {
-        if self.len == 1 {
-            self.buf[0]
-        } else {
-            self.spill[0]
         }
     }
 }
@@ -528,128 +479,9 @@ impl<'t, 'h> Vm<'t, 'h> {
         Ok(Self::exit(self.list(stmts, false)?))
     }
 
-    /// Run a block body from its flat stream ([`FlatBody`]): the same statements as
-    /// [`Vm::run`] on the tree, in the same order, with the same step count, skips and
-    /// wait points. `stmts` is the tree the stream was made from, for the diagnostics
-    /// that name a line.
-    pub fn run_flat(&mut self, stmts: &[Stmt], flat: &FlatBody) -> Result<Exit, VmError> {
-        // The skip count where each open If chain began: a skip a condition caused is
-        // told at the chain's end with the If's own line, as the tree walk does.
-        let mut marks = [0u64; MAX_NEST + 1];
-        let mut open = 0usize;
-        let mut pc = 0usize;
-        while let Some(op) = flat.op(pc) {
-            match op {
-                FlatOp::Set { target, expr, path, tail } => {
-                    self.step()?;
-                    let mark = self.skips;
-                    let v = self.eval(&flat.exprs[expr as usize])?;
-                    if tail {
-                        // A call in the expression that stops the script (a call on an
-                        // empty reference) leaves the variable unchanged.
-                        if self.host.take_return() {
-                            return Ok(Exit::Returned);
-                        }
-                    }
-                    self.host.set_var(&target, v).map_err(VmError::Host)?;
-                    if tail {
-                        if self.host.take_return() {
-                            return Ok(Exit::Returned);
-                        }
-                        if let Some(exit) = self.flat_tail(stmts, flat, path, mark)? {
-                            return Ok(exit);
-                        }
-                    }
-                }
-                FlatOp::IfFalse { expr, to, first, mark, check } => {
-                    if first {
-                        self.step()?;
-                    }
-                    if mark {
-                        marks[open] = self.skips;
-                        open += 1;
-                    }
-                    let hold = self.eval(&flat.exprs[expr as usize])?.truthy();
-                    if check && self.host.take_return() {
-                        return Ok(Exit::Returned);
-                    }
-                    pc = if hold { pc + 1 } else { to as usize };
-                    continue;
-                }
-                FlatOp::Jump { to } => {
-                    pc = to as usize;
-                    continue;
-                }
-                FlatOp::Call { call, path } => {
-                    self.step()?;
-                    let mark = self.skips;
-                    self.call(&flat.calls[call as usize])?;
-                    if self.host.take_return() {
-                        return Ok(Exit::Returned);
-                    }
-                    if let Some(exit) = self.flat_tail(stmts, flat, path, mark)? {
-                        return Ok(exit);
-                    }
-                }
-                FlatOp::Let { expr, path } | FlatOp::Eval { expr, path } => {
-                    self.step()?;
-                    let mark = self.skips;
-                    // A failing extended statement reports its error and the script carries
-                    // on with the next line; strict runs (tests) stop.
-                    match self.xeval(&flat.xexprs[expr as usize]) {
-                        Ok(_) => {}
-                        Err(e @ (VmError::Type(_) | VmError::MissingElement(_) | VmError::NotBuilt(_) | VmError::Expression(_) | VmError::Host(_))) if !self.opts.strict => self.skip(&e),
-                        Err(e) => return Err(e),
-                    }
-                    if self.host.take_return() {
-                        return Ok(Exit::Returned);
-                    }
-                    if let Some(exit) = self.flat_tail(stmts, flat, path, mark)? {
-                        return Ok(exit);
-                    }
-                }
-                FlatOp::Return => return Ok(Exit::Returned),
-                FlatOp::Step => self.step()?,
-                FlatOp::Merge { path } => {
-                    open = open.saturating_sub(1);
-                    let mark = marks[open];
-                    if let Some(exit) = self.flat_tail(stmts, flat, path, mark)? {
-                        return Ok(exit);
-                    }
-                }
-            }
-            pc += 1;
-        }
-        Ok(Exit::Finished)
-    }
-
-    /// The tree walk's end-of-statement work: the extender's temporary arrays, a skip
-    /// told with the statement's line, and a wait taken there. `mark` is the run's skip
-    /// count when the statement began.
-    fn flat_tail(&mut self, stmts: &[Stmt], flat: &FlatBody, path: u32, mark: u64) -> Result<Option<Exit>, VmError> {
-        if let Some(x) = self.host.ext() {
-            x.sweep();
-        }
-        if self.skips > mark && self.skips > self.skips_told {
-            self.skips_told = self.skips;
-            if let Some(st) = flat.stmt_at(stmts, path) {
-                self.host.skipped_in(st);
-            }
-        }
-        if self.no_wait == 0 {
-            if let Some(n) = self.host.take_wait() {
-                // The tree walk keeps the place innermost first and reverses it in
-                // `take_wait`; `wait_point` gives the reversed (outermost first) form.
-                self.wait = Some((n, flat.wait_point(path)));
-                return Ok(Some(Exit::Waiting));
-            }
-        }
-        Ok(None)
-    }
-
     /// Evaluate one expression (conditions, tests).
     pub fn eval(&mut self, e: &Expr) -> Result<Value, VmError> {
-        let mut stack = Operands::new();
+        let mut stack: Vec<Value> = Vec::with_capacity(e.0.len());
         for t in &e.0 {
             let v = match t {
                 Token::Num { value, text } => Value::Num(literal(text, *value)),
@@ -695,7 +527,7 @@ impl<'t, 'h> Vm<'t, 'h> {
         // INFO begin scripts of FalloutNV.esm are compiled), running neither arm
         // [observed 2026-10-30, capture o4_00_probe; observer-checks.md check 32].
         match stack.len() {
-            1 => Ok(stack.only()),
+            1 => Ok(stack[0]),
             0 => Err(VmError::Expression("empty".into())),
             n => Err(VmError::Expression(format!("{n} values left on the stack"))),
         }
@@ -867,7 +699,7 @@ impl<'t, 'h> Vm<'t, 'h> {
                     i = next;
                 }
                 Stmt::Raw { opcode, .. } => {
-                    let e = if *opcode >= crate::decode::op::FIRST_FUNCTION && !self.table.contains(*opcode) {
+                    let e = if *opcode >= crate::decode::op::FIRST_FUNCTION && self.table.get(*opcode).is_none() {
                         VmError::UnknownOpcode(*opcode)
                     } else {
                         VmError::Raw("statement")
@@ -942,7 +774,7 @@ impl<'t, 'h> Vm<'t, 'h> {
 
     fn call(&mut self, c: &Call) -> Result<Value, VmError> {
         self.step()?;
-        if !self.table.contains(c.opcode) {
+        if self.table.get(c.opcode).is_none() {
             let e = VmError::UnknownOpcode(c.opcode);
             if self.opts.strict {
                 return Err(e);
@@ -1870,7 +1702,7 @@ impl Vm<'_, '_> {
             FuncId::Name(n) => return self.ext_function(n, c),
         };
         self.step()?;
-        if !self.table.contains(opcode) {
+        if self.table.get(opcode).is_none() {
             let e = VmError::UnknownOpcode(opcode);
             if self.opts.strict {
                 return Err(e);

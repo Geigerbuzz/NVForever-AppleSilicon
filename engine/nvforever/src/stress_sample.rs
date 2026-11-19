@@ -16,9 +16,8 @@
 //! and `stress gpu labels: <label> <MB> in <n>; …` (the GPU allocator's report, where the
 //! backend gives one: [`gpu_memory`]). At the exit, `stress frames: <n> frames, mean <m> ms,
 //! 1% low <l> ms (<fps> fps), worst <w> ms` over the run after its start-up ([`frame_stats`]),
-//! `stress frame percentiles: <n> frames, p50 <m> ms, p95 <m> ms, p99 <m> ms, worst <w> ms`
-//! (the same frames' median, 95th, 99th percentiles and worst), and `stress actors: <n> drawn in <f> frames (<ms> ms,
-//! most in a frame <m> ms); those frames mean <m> ms, worst <w> ms, <k> over 100 ms`.
+//! and `stress actors: <n> drawn in <f> frames (<ms> ms, most in a frame <m> ms); those
+//! frames mean <m> ms, worst <w> ms, <k> over 100 ms`.
 //!
 //! The frame measured (issue #1415): a frame is the time between two consecutive runs of
 //! the sampler in `First`, each run a frame boundary. Each boundary takes its own instant
@@ -94,11 +93,7 @@ impl Plugin for StressSamplePlugin {
         // instants), the state it is judged by and its counts all come from the same two
         // boundaries (issue #1415). After the clock's update only so that a line's `t`
         // has `Time<Real>`'s origin from the first boundary on.
-        let after = std::env::var("NVF_PLAY_TEST_SAMPLE_AFTER").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|s| *s >= 0.0).unwrap_or(0.0);
-        if after > 0.0 {
-            info!("test aid NVF_PLAY_TEST_SAMPLE_AFTER: the first {after} s are left out of the frame times");
-        }
-        app.insert_resource(Samples { every, after, ..default() })
+        app.insert_resource(Samples { every, ..default() })
             .add_systems(First, sample.after(bevy::time::TimeSystems))
             .add_systems(Last, (report, census, cache_census));
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
@@ -390,10 +385,6 @@ impl Window {
 #[derive(Resource, Default)]
 struct Samples {
     every: f32,
-    /// Frames before this many seconds (on the run clock) are left out of the percentiles
-    /// and window means: `NVF_PLAY_TEST_SAMPLE_AFTER`, for a steady-state p99 after shader
-    /// compilation and the first cell loads.
-    after: f32,
     /// The start's cells are in: frame times count from the next frame on.
     started: bool,
     /// Start-up's frame times (milliseconds).
@@ -455,11 +446,9 @@ impl Samples {
                 }
             }
             Interval::Seen => {
-                if t >= self.after {
-                    self.all.push(ms);
-                    if new_actors > 0 {
-                        self.actor_frames.push((ms, new_actors, new_actors_ms));
-                    }
+                self.all.push(ms);
+                if new_actors > 0 {
+                    self.actor_frames.push((ms, new_actors, new_actors_ms));
                 }
                 if ms > HITCH_MS {
                     lines.push(format!(
@@ -481,9 +470,7 @@ impl Samples {
                 }
             }
         }
-        if !(matches!(f.interval, Interval::Seen) && t < self.after) {
-            self.window.add(f.interval, ms);
-        }
+        self.window.add(f.interval, ms);
         if startup_ended {
             // The first window after start-up holds only frames after it.
             self.window = Window::default();
@@ -505,21 +492,6 @@ pub fn frame_stats(ms: &[f32]) -> (f32, f32, f32) {
     let n = (ms.len() / 100).max(1);
     let low = sorted[..n].iter().sum::<f32>() / n as f32;
     (mean, low, sorted[0])
-}
-
-/// The median, 95th and 99th percentile frame times (ms), for a run's honest distribution
-/// (`stress frame percentiles:`). Nearest-rank: the sorted index at `ceil(p/100 * n) - 1`.
-pub fn frame_percentiles(ms: &[f32]) -> (f32, f32, f32) {
-    if ms.is_empty() {
-        return (0.0, 0.0, 0.0);
-    }
-    let mut sorted = ms.to_vec();
-    sorted.sort_by(f32::total_cmp);
-    let at = |p: f32| {
-        let rank = ((p / 100.0) * sorted.len() as f32).ceil() as usize;
-        sorted[rank.clamp(1, sorted.len()) - 1]
-    };
-    (at(50.0), at(95.0), at(99.0))
 }
 
 /// What is loaded now: the physics world's cells, the placed references drawn (with a
@@ -587,10 +559,6 @@ fn sample(
     };
     for line in s.step(read) {
         info!("{line}");
-    }
-    if t < s.after {
-        s.window = Window::default();
-        return;
     }
     if s.window.secs < s.every {
         return;
@@ -663,8 +631,6 @@ fn report(mut exit: MessageReader<AppExit>, s: Res<Samples>) {
         s.hidden,
         s.crossed
     );
-    let (p50, p95, p99) = frame_percentiles(&s.all);
-    info!("stress frame percentiles: {} frames, p50 {p50:.2} ms, p95 {p95:.2} ms, p99 {p99:.2} ms, worst {worst:.2} ms", s.all.len());
     let f = &s.actor_frames;
     let (drawn, ms) = f.iter().fold((0, 0.0), |(n, t), &(_, k, m)| (n + k, t + m));
     let most = f.iter().map(|x| x.2).fold(0.0, f64::max);
@@ -692,16 +658,6 @@ mod tests {
         assert_eq!((low, worst), (50.0, 50.0));
         // Fewer than 100 frames: the worst one.
         assert_eq!(frame_stats(&[5.0, 20.0, 8.0]).1, 20.0);
-    }
-
-    #[test]
-    fn percentiles_are_nearest_rank() {
-        assert_eq!(frame_percentiles(&[]), (0.0, 0.0, 0.0));
-        // 1..=100 ms: the median is 50, the 95th is 95 (nearest rank).
-        let ms: Vec<f32> = (1..=100).map(|m| m as f32).collect();
-        assert_eq!(frame_percentiles(&ms), (50.0, 95.0, 99.0));
-        // Fewer than 100 frames: p95 is the slowest, p50 the middle one.
-        assert_eq!(frame_percentiles(&[16.0, 8.0, 12.0]), (12.0, 16.0, 16.0));
     }
 
     #[test]

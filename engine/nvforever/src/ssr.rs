@@ -143,8 +143,20 @@ impl Plugin for SsrPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .add_systems(RenderStartup, init_pipelines)
-            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
-            .add_systems(
+            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources));
+        if crate::lights::hdr_chain() {
+            // Linear HDR: the reflection is added to the scene before bloom and tonemap.
+            render_app.add_systems(
+                Core3d,
+                ssr_pass
+                    .in_set(Core3dSystems::PostProcess)
+                    .after(crate::ssao::ao_pass)
+                    .before(bevy::post_process::bloom::bloom)
+                    .before(tonemapping)
+                    .before(crate::imagespace::blur_pass),
+            );
+        } else {
+            render_app.add_systems(
                 Core3d,
                 ssr_pass
                     .in_set(Core3dSystems::PostProcess)
@@ -158,6 +170,7 @@ impl Plugin for SsrPlugin {
                     .before(crate::shafts::shafts_pass)
                     .before(crate::imagespace::blur_pass),
             );
+        }
     }
 }
 

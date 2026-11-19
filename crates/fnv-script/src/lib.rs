@@ -11,7 +11,6 @@
 //! - [`decompile`]: IR → canonical text
 //! - [`compile`]: source text → compiled bytes, variables and references (the editor's job)
 //! - [`check`]: consistency checks between a unit and its decoded program
-//! - [`flat`]: a block body lowered to a flat instruction stream (a cached walk)
 //! - [`resolve`]: which script a form runs and its variables (for `ref.var`)
 //! - [`vm`]: the interpreter over the IR, against a `Host` (docs/spec-notes/scripts.md §4)
 
@@ -19,7 +18,6 @@ pub mod check;
 pub mod compile;
 pub mod decode;
 pub mod decompile;
-pub mod flat;
 pub mod ir;
 pub mod keys;
 pub mod resolve;

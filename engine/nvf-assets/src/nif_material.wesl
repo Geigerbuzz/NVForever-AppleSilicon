@@ -228,38 +228,21 @@ fn multiply_factor(lit: vec3<f32>, emissive: vec3<f32>) -> vec3<f32> {
     return pow(saturate(display), vec3(2.2));
 }
 
-// Hot light sources (nif.md §6 "Emitted light on screen"). The original draws emitted
-// light and clips each channel on screen, so a lamp's glass burns white-yellow with an
-// orange edge; the renderer's tonemapper (Bevy's Tony McMapface, in the HDR view) rolls
-// very bright orange off to cream. Where a shape emits light, the lit colour plus the
-// emitted light is held to HOT_MAX per channel and passed through the inverse of the
-// tonemapper's grey response (the same table as nvforever sky.wesl), so after the
-// tonemapper it lands where clipping would put it. Lit surfaces without emitted light
-// keep the tonemapper [hypothesis from the original's frames of Dead Money's lantern].
+// `lit` plus the emitted light `e` as a hot source: held per channel and shown at the
+// display value itself. The original draws emitted light and clips each channel on
+// screen, so a lamp's glass burns white-yellow with an orange edge. This used to pass
+// `d` through the inverse of Tony McMapface's grey response, which was right while Tony
+// was the main view's tonemapper; since the main view shows display values clipped
+// (nvforever lights.rs GAME_CLIP) that inverse turned a neon tube's 0.95 into an HDR
+// value of ~18, which the clip flattened to pure yellow and the bright pass (threshold
+// 7) smeared over the whole facade. The display value is the output now. Only light that
+// goes past white is a hot source: blended in as the emitted light's brightest channel
+// rises from 0.8 to 1.5, so faint effect shapes (window light rays, white × 1 under a
+// warm emittance colour) and the dark parts of a glow map keep the tonemapper.
 const HOT_MAX: f32 = 0.95;
-const TONY_N: u32 = 24u;
-var<private> TONY_IN: array<f32, 24> = array<f32, 24>(0.0, 0.005, 0.01, 0.02, 0.04, 0.07, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2, 3.0, 5.0, 8.0, 16.0, 40.0, 100.0);
-var<private> TONY_OUT: array<f32, 24> = array<f32, 24>(0.0, 0.0056, 0.0113, 0.0222, 0.0437, 0.0723, 0.0999, 0.1470, 0.1812, 0.2542, 0.3140, 0.3663, 0.4125, 0.4910, 0.5457, 0.6172, 0.6867, 0.7454, 0.8070, 0.8796, 0.9216, 0.9473, 0.9771, 0.9875);
-
-fn tony_inverse(y: f32) -> f32 {
-    for (var i = 1u; i < TONY_N; i++) {
-        if y <= TONY_OUT[i] {
-            let t = (y - TONY_OUT[i - 1u]) / max(TONY_OUT[i] - TONY_OUT[i - 1u], 1e-6);
-            return mix(TONY_IN[i - 1u], TONY_IN[i], t);
-        }
-    }
-    return TONY_IN[TONY_N - 1u];
-}
-
-// `lit` plus the emitted light `e` as a hot source: held per channel, mapped through
-// the inverse response. Only light that goes past white is a hot source: blended in as
-// the emitted light's brightest channel rises from 0.8 to 1.5, so faint effect shapes
-// (window light rays, white × 1 under a warm emittance colour) and the dark parts of a
-// glow map keep the tonemapper; the lantern glass (× 10) and neon (× 25) burn.
 fn hot_light(lit: vec3<f32>, e: vec3<f32>) -> vec3<f32> {
     let d = min(lit + e, vec3(HOT_MAX));
-    let hot = vec3(tony_inverse(d.r), tony_inverse(d.g), tony_inverse(d.b));
-    return mix(lit + e, hot, smoothstep(0.8, 1.5, max(e.r, max(e.g, e.b))));
+    return mix(lit + e, d, smoothstep(0.8, 1.5, max(e.r, max(e.g, e.b))));
 }
 
 // The linear light an additive shape (blend factors SRC_ALPHA or ONE, and ONE) of linear

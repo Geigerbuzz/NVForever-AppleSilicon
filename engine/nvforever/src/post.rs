@@ -39,14 +39,33 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 /// Bloom threshold on the tonemapped picture's linear values (the brightest channel), and
 /// the soft knee around it [engineering choice, by eye: the sun and its glare, lamp bulbs
-/// and lit windows glow; sunlit sand and walls do not].
-pub const BLOOM_THRESHOLD: f32 = 0.82;
-pub const BLOOM_KNEE: f32 = 0.12;
-/// How much of the blurred light is added back [engineering choice, by eye].
-pub const BLOOM_INTENSITY: f32 = 0.9;
+/// and lit windows glow; sunlit sand and walls do not]. Raised from 0.82 after the
+/// 2026-11-18 Gomorrah frame: at 0.82 the Strip's own lit facade crossed the threshold and
+/// its bloom washed the whole close-up white.
+pub const BLOOM_THRESHOLD: f32 = 0.95;
+pub const BLOOM_KNEE: f32 = 0.06;
+/// How much of the blurred light is added back [engineering choice, by eye; 0.9 before the
+/// same frame, which put a second full-strength bloom over the picture].
+pub const BLOOM_INTENSITY: f32 = 0.35;
 /// Sharpening strength (0..1) [engineering choice: brings back some of the detail the
 /// game's textures lose under multisampling and trilinear filtering, without rims].
 pub const SHARPENING: f32 = 0.5;
+
+/// `NVF_BLOOM_THRESHOLD` / `NVF_BLOOM_INTENSITY` overrides for an A/B (read when the
+/// camera's post effects are made). The Hikikomori NVR night preset uses a 9-pass bloom at
+/// Strength 5.0 / Blending 0.14; this two-pass quarter-size blur is not the same filter, so
+/// those numbers are not copied — tune the equivalent here. Read once per process.
+fn env_f32(name: &str, default: f32) -> f32 {
+    std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(default)
+}
+
+fn bloom_threshold() -> f32 {
+    env_f32("NVF_BLOOM_THRESHOLD", BLOOM_THRESHOLD)
+}
+
+fn bloom_intensity() -> f32 {
+    env_f32("NVF_BLOOM_INTENSITY", BLOOM_INTENSITY)
+}
 
 /// Bloom and sharpening on a camera: x threshold, y knee, z bloom intensity (0 none),
 /// w sharpening (0 none).
@@ -58,7 +77,7 @@ pub struct PostEffects {
 
 impl PostEffects {
     pub fn new(bloom: bool, sharpen: bool) -> Self {
-        PostEffects { params: Vec4::new(BLOOM_THRESHOLD, BLOOM_KNEE, if bloom { BLOOM_INTENSITY } else { 0.0 }, if sharpen { SHARPENING } else { 0.0 }) }
+        PostEffects { params: Vec4::new(bloom_threshold(), BLOOM_KNEE, if bloom { bloom_intensity() } else { 0.0 }, if sharpen { SHARPENING } else { 0.0 }) }
     }
 }
 
@@ -96,14 +115,33 @@ pub fn glow_intensity(hdr: &fnv_world::imagespace::Hdr) -> f32 {
     GLOW_INTENSITY * (scale / 2.0).clamp(0.5, 2.0)
 }
 
+/// The HDR chain's single bloom strength from the preset's Bloom Strength × Blending:
+/// TheStrip Night 5.0 × 0.14 = 0.70, Main 0.4 × 0.1 = 0.04. Bevy's mip chain is the
+/// threshold-free 6-level bloom NVR's Preset expects; the old LDR bright pass is off in
+/// this chain. The Bright Scale separates night (7) from main (2).
+pub fn hdr_bloom_intensity(hdr: &fnv_world::imagespace::Hdr) -> f32 {
+    if crate::lights::dice_mode() {
+        return 0.0;
+    }
+    let default = if hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE] > 4.0 { 0.70 } else { 0.04 };
+    env_f32("NVF_HDR_BLOOM", default)
+}
+
 /// The "Bright Scale" up to which the light glow alone stands for the original's glow
 /// (NVDefaultExterior's, the Mojave's) [observed: IMGS 0x0008809D].
 pub const BRIGHT_SCALE_BASE: f32 = 2.0;
 /// Bright pass strength per unit of "Bright Scale" above [`BRIGHT_SCALE_BASE`], and the
-/// most it reaches [engineering choice, fitted to the original's frames 2026-11-07, #1540:
-/// 2 on the Strip at night, on what the threshold below lets through].
-pub const BRIGHT_PASS_PER_SCALE: f32 = 0.4;
-pub const BRIGHT_PASS_MAX: f32 = 2.0;
+/// most it reaches [engineering choice, fitted to the original's frames 2026-11-07, #1540;
+/// halved 2026-11-18: 2.0 on the Strip at night added a 2× blurred copy of every neon tube
+/// over the facade, which is most of the white wash in the Gomorrah close-up].
+pub const BRIGHT_PASS_PER_SCALE: f32 = 0.25;
+pub const BRIGHT_PASS_MAX: f32 = 1.0;
+
+/// The ceiling of [`bright_pass`] (`NVF_BRIGHT_PASS_MAX` for an A/B), read once.
+fn bright_pass_max() -> f32 {
+    static MAX: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| env_f32("NVF_BRIGHT_PASS_MAX", BRIGHT_PASS_MAX))
+}
 /// The HDR value (brightest channel, linear, before the tonemapper) over which a pixel
 /// feeds the bright pass, and the soft knee around it [engineering choice, 2026-11-07,
 /// #1540: neon tubes such as Gomorrah's are far over it, held to 16 at the pass's input;
@@ -131,7 +169,7 @@ pub const CLAMPED_PASS_STEP: f32 = 0.5;
 /// [`BRIGHT_PASS_THRESHOLD`] feeds the pass, so the rest of the picture keeps its look
 /// [hypothesis].
 pub fn bright_pass(scale: f32) -> f32 {
-    (BRIGHT_PASS_PER_SCALE * (scale - BRIGHT_SCALE_BASE)).clamp(0.0, BRIGHT_PASS_MAX)
+    (BRIGHT_PASS_PER_SCALE * (scale - BRIGHT_SCALE_BASE)).clamp(0.0, bright_pass_max())
 }
 
 /// The bright pass of the light glow's HDR view: what is brighter than a threshold, blurred
@@ -204,7 +242,11 @@ fn image_space_glow(
     let Some(sky) = sky else { return };
     let ratio = |i: usize| screen.as_deref().map_or(1.0, |s| s.hdr_ratio(i));
     let hdr = &sky.cinematic().hdr;
-    let intensity = modified_glow(glow_intensity(hdr), ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE));
+    let intensity = if crate::lights::hdr_chain() {
+        hdr_bloom_intensity(hdr)
+    } else {
+        modified_glow(glow_intensity(hdr), ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE))
+    };
     let pass = modified_bright_pass(hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE], ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE), ratio(fnv_world::imagespace::HDR_BRIGHT_CLAMP));
     if (pass.strength - *told).abs() > 0.05 {
         info!("light glow: bright pass {:.2} (Bright Scale {:.1})", pass.strength, hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE]);
@@ -481,7 +523,7 @@ mod tests {
         assert_eq!(bright_pass(2.0), 0.0);
         assert_eq!(bright_pass(1.0), 0.0);
         // The Strip's night adapter, Bright Scale 7.
-        assert!((bright_pass(7.0) - 2.0).abs() < 1e-6);
+        assert!((bright_pass(7.0) - 1.0).abs() < 1e-6);
         assert_eq!(bright_pass(1000.0), BRIGHT_PASS_MAX);
     }
 

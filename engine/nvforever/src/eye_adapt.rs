@@ -182,6 +182,13 @@ fn curve(target_lum: f32, extra: f32) -> AutoExposureCompensationCurve {
     AutoExposureCompensationCurve::from_curve(LinearSpline::new(points)).unwrap_or_default()
 }
 
+/// A curve that returns the same exposure for every metered average: the fixed-exposure
+/// path (`NVF_TONEMAP=dice`, the Hikikomori NVR night preset disables Eye Adaptation).
+fn fixed_curve(exposure: f32) -> AutoExposureCompensationCurve {
+    let points = vec![Vec2::new(METER_LOW, METER_LOW + exposure), Vec2::new(METER_HIGH, METER_HIGH + exposure)];
+    AutoExposureCompensationCurve::from_curve(LinearSpline::new(points)).unwrap_or_default()
+}
+
 /// The camera component for an adapting view (inserted with the light glow, graphics.rs).
 pub fn auto_exposure(eye: &EyeCurve) -> AutoExposure {
     AutoExposure {
@@ -208,7 +215,26 @@ fn follow_target_lum(
     mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
     mut cameras: Query<&mut AutoExposure>,
     mut told: Local<(bool, f32, f32)>,
+    mut fixed_told: Local<bool>,
 ) {
+    // The NVR DICE night preset disables its Exposure shader; use one exposure for every
+    // frame instead of chasing the meter. The curve below is constant, so AutoExposure
+    // still runs but cannot adapt.
+    if crate::lights::dice_mode() {
+        let exposure = crate::lights::fixed_exposure_log2();
+        if !*fixed_told {
+            info!("eye adaptation: fixed exposure {exposure:.2} EV (NVR DICE night; dynamic adaptation off)");
+            *fixed_told = true;
+            let _ = curves.insert(&eye.handle, fixed_curve(exposure));
+        }
+        for mut a in &mut cameras {
+            if a.speed_brighten != INSTANT_ADAPT_SPEED || a.speed_darken != INSTANT_ADAPT_SPEED {
+                a.speed_brighten = INSTANT_ADAPT_SPEED;
+                a.speed_darken = INSTANT_ADAPT_SPEED;
+            }
+        }
+        return;
+    }
     let hdr = screen.as_deref().and_then(|s| s.graded_hdr()).or_else(|| sky.as_deref().map(|s| s.cinematic().hdr));
     let target = sky.as_deref().map_or(BASE_TARGET_LUM, |s| s.cinematic().hdr.v[HDR_TARGET_LUM]);
     let extra = modifier_ev(screen.as_deref().map_or(1.0, |s| s.hdr_ratio(HDR_TARGET_LUM)));

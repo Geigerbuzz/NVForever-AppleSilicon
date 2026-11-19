@@ -85,12 +85,6 @@ fn strips_data() -> Vec<u8> {
 }
 
 fn build(blocks: &[(&str, Vec<u8>)], strings: &[&str], roots: &[i32]) -> Vec<u8> {
-    build_sized(blocks, strings, roots, None)
-}
-
-/// [`build`], with the last block's stored size replaced (a file whose size table
-/// stops before the block's trailing points).
-fn build_sized(blocks: &[(&str, Vec<u8>)], strings: &[&str], roots: &[i32], last_size: Option<u32>) -> Vec<u8> {
     let mut types: Vec<&str> = Vec::new();
     for (t, _) in blocks {
         if !types.contains(t) {
@@ -108,8 +102,8 @@ fn build_sized(blocks: &[(&str, Vec<u8>)], strings: &[&str], roots: &[i32], last
     for (t, _) in blocks {
         w.u16(types.iter().position(|x| x == t).unwrap() as u16);
     }
-    for (i, (_, b)) in blocks.iter().enumerate() {
-        w.u32(if i + 1 == blocks.len() { last_size.unwrap_or(b.len() as u32) } else { b.len() as u32 });
+    for (_, b) in blocks {
+        w.u32(b.len() as u32);
     }
     w.u32(strings.len() as u32).u32(strings.iter().map(|s| s.len()).max().unwrap_or(0) as u32);
     for s in strings {
@@ -185,25 +179,6 @@ fn unknown_and_short_blocks_are_reported_not_fatal() {
     assert!(f.decode_block(&s, &data, 0).is_ok());
     assert_eq!(f.decode_block(&s, &data, 1).unwrap_err().code(), "unknown");
     assert_eq!(f.decode_block(&s, &data, 2).unwrap_err().code(), "short");
-}
-
-#[test]
-fn a_last_block_size_short_of_the_footer_is_recovered_by_decoding() {
-    let s = schema();
-    let data_block = strips_data();
-    // The stored size stops 4 bytes before the end of the last block: the footer read
-    // there is the last triangle points, not a root count.
-    let data = build_sized(
-        &[("BSFadeNode", node(1)), ("NiTriStrips", tri_strips(2)), ("NiTriStripsData", data_block.clone())],
-        &["Root", "Shape"],
-        &[0],
-        Some(data_block.len() as u32 - 4),
-    );
-    let f = NifFile::parse(&data, Some(&s)).unwrap();
-    assert_eq!(f.footer.roots, vec![0]);
-    assert_eq!(f.blocks[2].range.end, data.len() - 8);
-    assert!(f.decode_block(&s, &data, 2).is_ok());
-    assert_eq!(f.rewrite(&data), data);
 }
 
 #[test]

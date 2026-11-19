@@ -484,12 +484,6 @@ pub struct Unattended(pub bool);
 
 impl Unattended {
     pub fn from_env() -> Unattended {
-        // The owner's play test sets the loadout aids (GIVE/EQUIP/CONSOLE) but is attended:
-        // the pointer must grab and the view must follow the mouse. `NVF_PLAY_ATTENDED=1`
-        // says so; without it any aid marks the run unattended, as the harness needs.
-        if std::env::var("NVF_PLAY_ATTENDED").as_deref() == Ok("1") {
-            return Unattended(false);
-        }
         Unattended(std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(drives_run)))
     }
 }

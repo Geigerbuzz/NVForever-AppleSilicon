@@ -377,9 +377,9 @@ fn draw(
     mut texts: Query<(&mut TextColor, &Part)>,
     mut fills: Query<(&mut BackgroundColor, &Fill)>,
     mut kit: Local<Option<Kit>>,
-    (state, game_view, driven, kill_cam, vats, real, tweaks, pipboy, terminal): (
+    (state, script, driven, kill_cam, vats, real, tweaks, pipboy, terminal): (
         Option<Res<State<crate::PlayState>>>,
-        Option<Res<crate::game_view::GameView>>,
+        Option<Res<crate::script::ScriptState>>,
         Option<Res<crate::player::ViewDriven>>,
         Option<Res<crate::kill_cam::KillCam>>,
         Option<Res<crate::vats_mode::VatsMode>>,
@@ -392,14 +392,13 @@ fn draw(
 ) {
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).
     let _hud = crate::interface::hud_units();
-    let shown = game_view.as_deref().and_then(|v| v.latest());
-    let hold = shown.is_some_and(|v| v.player.auto_objectives);
+    let hold = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.player.auto_objectives);
     if quests.hold_objectives != hold {
         info!("quest messages: objectives {} (AutoDisplayObjectives)", if hold { "held on screen" } else { "go after their time" });
         quests.hold_objectives = hold;
     }
     // Fallout 3's KillQuestUpdates: the lines waiting are dropped.
-    let killed = shown.map(|v| v.player.quest_updates_killed);
+    let killed = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.ui.quest_updates_killed);
     if let Some(k) = killed.filter(|&k| k != quests.updates_killed) {
         quests.updates_killed = k;
         let n = quests.kill_waiting();

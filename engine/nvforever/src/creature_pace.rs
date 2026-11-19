@@ -45,7 +45,6 @@ use fnv_actor::locomotion::Move;
 use fnv_ai::{ActorSpeeds, Speeds};
 use fnv_game::awareness::State;
 use fnv_sim::FormId;
-use nvf_play::game_view::GameView;
 use nvf_play::script::{with_world, ScriptState};
 use nvf_play::sim::SimState;
 
@@ -518,8 +517,8 @@ pub fn current_speed_mult(game: &mut fnv_game::Game<'_>, base: FormId, id: FormI
 }
 
 /// Creatures with an alert stance take it outside the Normal detection state.
-fn stance(game_view: Option<Res<GameView>>, mut actors: Query<(&ActorRig, &mut Locomotion), With<PacedCreature>>, mut stats: ResMut<PaceStats>) {
-    let Some(shown) = game_view.as_deref().and_then(|v| v.latest()) else { return };
+fn stance(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut Locomotion), With<PacedCreature>>, mut stats: ResMut<PaceStats>) {
+    let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     for (rig, mut lo) in &mut actors {
         let id = FormId(rig.reference);
         let mv = lo.blend.cur.mv;
@@ -532,10 +531,10 @@ fn stance(game_view: Option<Res<GameView>>, mut actors: Query<(&ActorRig, &mut L
                     let v = lo.velocity[0].hypot(lo.velocity[1]);
                     info!(
                         "creature pace: {} {id} changes to its {} clip at {v:.0} units/s in its own scale ({:.0} at its clips' pace){}",
-                        shown.data.name(FormId(rig.base)),
+                        game.data.name(FormId(rig.base)),
                         if fast { "run" } else { "walk" },
                         v / lo.pace.max(0.01),
-                        if shown.actors.get(&rig.reference).is_some_and(|a| a.state != State::Normal) { ", alert" } else { "" }
+                        if game.awareness.state(id) != State::Normal { ", alert" } else { "" }
                     );
                 }
             }
@@ -543,14 +542,14 @@ fn stance(game_view: Option<Res<GameView>>, mut actors: Query<(&ActorRig, &mut L
         if lo.alert.is_none() {
             continue;
         }
-        let want = shown.actors.get(&rig.reference).is_some_and(|a| a.state != State::Normal);
+        let want = game.awareness.state(id) != State::Normal;
         if lo.set_alert(want) {
             if want {
                 stats.alerted += 1;
             } else {
                 stats.calmed += 1;
             }
-            info!("creature pace: {} {id} {}", shown.data.name(FormId(rig.base)), if want { "takes its alert stance" } else { "is calm again" });
+            info!("creature pace: {} {id} {}", game.data.name(FormId(rig.base)), if want { "takes its alert stance" } else { "is calm again" });
         }
     }
 }

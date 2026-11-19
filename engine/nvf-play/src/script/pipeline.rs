@@ -184,6 +184,11 @@ pub struct Pipeline {
     /// [`crate::sim_thread::SimView`] (stage B's commit path; off by default until its
     /// readers — NIF mirror, HUD — are moved).
     snapshot: bool,
+    /// Frames left running synchronous: set after a late join, so a worker that cannot
+    /// meet the window is not asked again at once.
+    cooldown: u32,
+    /// Consecutive late joins, for the cooldown's backoff (0 after a join that fit).
+    backoff: u32,
 }
 
 impl Pipeline {
@@ -235,7 +240,23 @@ impl Pipeline {
             stats,
             generation: 0,
             snapshot: std::env::var_os("NVF_SIM_THREAD_SNAPSHOT").is_some(),
+            cooldown: 0,
+            backoff: 0,
         }
+    }
+
+    /// Whether this frame may submit a tick (no late-join cooldown running).
+    pub fn offload_allowed(&self) -> bool {
+        self.cooldown == 0
+    }
+
+    /// Count one frame of the synchronous cooldown after a late join.
+    pub fn tick_cooldown(&mut self) {
+        self.cooldown = self.cooldown.saturating_sub(1);
+    }
+
+    fn set_cooldown(&mut self, frames: u32) {
+        self.cooldown = self.cooldown.max(frames);
     }
 
     /// Whether this pipeline publishes the ordered pose commit (`NVF_SIM_THREAD_SNAPSHOT`).
@@ -324,10 +345,11 @@ impl Pipeline {
         }
     }
 
-    /// Join the batch in flight, install its runtime and return it with its outcome. The
-    /// played world comes back from the runtime to `SimState` first. Blocks: the worker
-    /// has had the whole render phase of the previous frame; if it is late, this is the
-    /// one place main waits for it.
+    /// Join the batch in flight, blocking: for exit and for a caller that must serialize
+    /// the runtime (save/load through the worker). The frame's join has had
+    /// `PostUpdate` + the render phase (the submit moved to the end of `Update`), so a
+    /// 2.6 ms tick finds the worker done; a miss is logged and starts a synchronous
+    /// cooldown rather than asking the same slow worker every frame.
     pub fn join(&mut self, sim: &mut SimState) -> Option<TickDone> {
         let Some((generation, step, started)) = self.in_flight.take() else { return None };
         let inflight = since_ms(started);
@@ -341,6 +363,12 @@ impl Pipeline {
             }
         };
         self.stats.record_wait(since_ms(wait_start));
+        if self.stats.last_wait_ms > 0.05 {
+            self.backoff = (self.backoff + 1).min(5);
+            self.set_cooldown(120 * self.backoff);
+        } else {
+            self.backoff = 0;
+        }
         if done.generation != generation {
             warn!("sim thread: expected generation {generation}, got {} (step {} vs {step})", done.generation, done.step);
         }
@@ -393,14 +421,17 @@ pub(crate) fn join_script_tick(mut script: ResMut<ScriptState>, mut sim: ResMut<
     let publish = pipeline.snapshot_enabled();
     let (generation, step) = (done.outcome.generation, done.outcome.step);
     let digest = std::env::var_os("NVF_PLAY_TEST_SIM_DIGEST").map(|_| outcome_digest(&done.rt));
-    if stats.joined % STATS_EVERY == 0 {
+    if stats.joined <= 5 || stats.joined % STATS_EVERY == 0 {
         info!(
-            "sim thread: {} ticks, {} joined, {:.2} ms work ({:.2} max), {:.2} ms inflight, {:.2} ms wait ({:.2} max), scene {:.2} ms, {} journal entries, {} events, generation {}",
-            stats.submitted, stats.joined, stats.last_work_ms, stats.max_work_ms, stats.last_inflight_ms, stats.last_wait_ms, stats.max_wait_ms, stats.last_scene_ms, stats.journal_entries, stats.events, stats.last_generation
+            "sim thread: {} ticks, {} joined, {:.2} ms work ({:.2} max), {:.2} ms inflight, {:.2} ms wait ({:.2} max), {} late, scene {:.2} ms, {} journal entries, {} events, generation {}",
+            stats.submitted, stats.joined, stats.last_work_ms, stats.max_work_ms, stats.last_inflight_ms, stats.last_wait_ms, stats.max_wait_ms, stats.misses, stats.last_scene_ms, stats.journal_entries, stats.events, stats.last_generation
         );
         if let Some(d) = digest {
             info!("sim thread: state digest {d:016x}");
         }
+    }
+    if stats.last_wait_ms > 0.05 {
+        warn!("sim thread: the join waited {:.2} ms; the next second runs synchronously", stats.last_wait_ms);
     }
     script.rt = Some(done.rt);
     for op in &done.outcome.pushes {
@@ -413,7 +444,7 @@ pub(crate) fn join_script_tick(mut script: ResMut<ScriptState>, mut sim: ResMut<
 }
 
 /// Frames between `sim thread:` statistics lines.
-const STATS_EVERY: u64 = 300;
+const STATS_EVERY: u64 = 120;
 
 /// Submit the frame's prepared batch at the end of `Update`/`PostUpdate`/`Last`, after
 /// every main-thread reader has seen the runtime.

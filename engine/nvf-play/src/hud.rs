@@ -24,6 +24,7 @@ use crate::hud_target::HudTarget;
 use crate::player::Player;
 use crate::repeat::Repeats;
 use crate::reticle::crime_colour;
+use crate::script::{with_world, ScriptState};
 use crate::sim::SimState;
 use crate::tiles::vanilla::{DrawnByTiles, EnemyPiece};
 use crate::interface::{amber, at, bc_supported, face, plain_font, set_line, texture, u, Face, Picture, Pictures};
@@ -34,6 +35,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use fnv_sim::FormId;
 use fnv_font::Font;
+use fnv_game::actor_values::ACTION_POINTS;
 use fnv_game::awareness::State as Awake;
 use nvf_assets::GameData;
 
@@ -526,7 +528,7 @@ fn gather(
     combat: Option<Res<Combat>>,
     locks: Option<Res<ControlLocks>>,
     control: Option<Res<crate::control::PlayerControl>>,
-    game_view: Option<Res<crate::game_view::GameView>>,
+    mut script: Option<ResMut<ScriptState>>,
     mut sim: ResMut<SimState>,
     mut view: ResMut<HudView>,
     (vats, wheel): (Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::weapon_wheel::WeaponWheel>>),
@@ -574,39 +576,49 @@ fn gather(
     // The player's tweaks: the label off, or shown standing too [design: docs/design/tweaks.md].
     let standing = tweaks.as_ref().is_some_and(|t| t.sneak_label_standing);
     let sneaking = (control.is_some_and(|c| c.sneak) || standing) && !tweaks.as_ref().is_some_and(|t| t.no_sneak_label);
-    if let Some(shown) = game_view.as_deref().and_then(|v| v.latest()) {
-        now.sneak = sneaking.then_some(shown.player.sneak);
+    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+        now.sneak = sneaking.then(|| sneak_now(&rt.game));
         // The player's tweak names who detects the player [design: docs/design/tweaks.md].
         now.detected_by = tweaks.as_ref().filter(|t| t.detected_by_whom && now.sneak == Some(Sneak::Detected)).map(|t| {
-            let names: Vec<String> = shown.player.detected_by.iter().filter_map(|d| shown.refs.get(d).and_then(|r| r.name.clone())).collect();
+            let names: Vec<String> = rt.game.player_detectors_for_sneak().into_iter().filter_map(|d| sim.ref_name(Some(&rt.game), d.0).map(str::to_string)).collect();
             detected_word(&names, t.detected_names as usize)
         });
-        // An aid item's temporary modifier (Buffout's Health, Jet's Action Points) raises
-        // the maximum with the value [hypothesis: the bar stays a share of the whole]. The
-        // view carries the numbers the live game gave; the AP's temporary modifier is
-        // added here, in the same order `crate::hud` always added it.
-        let max = shown.player.max_health;
-        let health = shown.player.health;
-        let health_share = if max > 0.0 { (health / max) as f32 } else { 0.0 };
-        // Log tick changes even under the console [design: smoke hud-bars-partial].
-        let n = lit(health_share, PIPS);
-        if n != lit(view.health, PIPS) {
-            info!("hud: bars health {n} of 37 ({health:.0} of {max:.0})");
-        }
-        // Base, permanent and temporary modifiers, damage: the bar is what is left of
-        // the first three.
-        let [base, modifier, damage] = shown.player.ap;
-        let whole = base + modifier + shown.player.ap_temporary;
-        // VATS mode's marks hold their AP: the bar shows what is left after them
-        // (docs/design/vats-mode.md §8) [design].
-        let reserved = vats.as_ref().map_or(0.0, |v| v.reserved() as f64);
-        let share = if whole > 0.0 { ((whole - damage - reserved) / whole).max(0.0) } else { 1.0 };
-        let n = lit(share as f32, PIPS);
-        if n != lit(view.action_points, PIPS) {
-            let current = (whole - damage - reserved).max(0.0);
-            info!("hud: bars action points {n} of 37 ({current:.0} of {whole:.0})");
-        }
-        (now.health, now.action_points) = (health_share, share as f32);
+        (now.health, now.action_points) = with_world(rt, &mut sim, |rt| {
+            // An aid item's temporary modifier (Buffout's Health, Jet's Action Points) raises
+            // the maximum with the value [hypothesis: the bar stays a share of the whole].
+            let temporary = |g: &fnv_game::Game, code| fnv_game::functions::actor_value_temporary(g, FormId::PLAYER_REF, code);
+            let max = rt.game.max_health(FormId::PLAYER_REF) + temporary(&rt.game, fnv_game::actor_values::HEALTH);
+            let health = fnv_game::functions::actor_health(&mut rt.game, FormId::PLAYER_REF).unwrap_or(max);
+            let health_share = if max > 0.0 { (health / max) as f32 } else { 0.0 };
+            // Log tick changes even under the console [design: smoke hud-bars-partial].
+            let n = lit(health_share, PIPS);
+            if n != lit(view.health, PIPS) {
+                info!("hud: bars health {n} of 37 ({health:.0} of {max:.0})");
+            }
+            // Base, permanent and temporary modifiers, damage: the bar is what is left of
+            // the first three.
+            let ap = match fnv_game::functions::actor_value_parts(&mut rt.game, FormId::PLAYER_REF, ACTION_POINTS) {
+                Ok([base, modifier, damage]) => {
+                    let whole = base + modifier + temporary(&rt.game, ACTION_POINTS);
+                    // VATS mode's marks hold their AP: the bar shows what is left after
+                    // them (docs/design/vats-mode.md §8) [design].
+                    let reserved = vats.as_ref().map_or(0.0, |v| v.reserved() as f64);
+                    let share = if whole > 0.0 {
+                        ((whole - damage - reserved) / whole).max(0.0)
+                    } else {
+                        1.0
+                    };
+                    let n = lit(share as f32, PIPS);
+                    if n != lit(view.action_points, PIPS) {
+                        let current = (whole - damage - reserved).max(0.0);
+                        info!("hud: bars action points {n} of 37 ({current:.0} of {whole:.0})");
+                    }
+                    share
+                }
+                _ => 1.0,
+            };
+            (health_share, ap as f32)
+        });
     } else {
         now.sneak = sneaking.then_some(Sneak::Hidden);
     }
