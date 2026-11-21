@@ -207,12 +207,18 @@ pub const STAGGERED_SCHEDULE: [(u32, u32); 4] = [(1, 0), (2, 1), (4, 2), (4, 0)]
 /// A single cascade (the moon's, by night) drawn every other frame (2026-11-20, owner:
 /// optimise, the look need not match): about 1.9 ms of GPU a frame at the native Strip by
 /// night (Metal trace: 1.2 ms vertex, 0.7 ms fragment), halved; a moving thing's moon
-/// shadow moves at half the frame rate. `NVF_NIGHT_SHADOW_EVERY_FRAME=1` draws it every frame.
+/// shadow moves at half the frame rate.
+///
+/// **Off by default since 2026-11-21**: with it the native Strip lost the graphics device
+/// (Metal: "GPU Address Fault … PageFault" in `shadow_directional_light_1_cascade_0`, the
+/// moon's shadow pass) in 2 of 5 runs and several earlier ones; drawn every frame, 0 of 5
+/// [observed, interleaved]. The cause in the held-cascade path is not found yet.
+/// `NVF_NIGHT_SHADOW_HALVED=1` turns it back on for finding it.
 pub const NIGHT_SCHEDULE: [(u32, u32); 1] = [(2, 0)];
 
 fn night_halved() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("NVF_NIGHT_SHADOW_EVERY_FRAME").map_or(true, |v| v != "1"))
+    *ON.get_or_init(|| std::env::var("NVF_NIGHT_SHADOW_HALVED").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// The cascades (a bit each, nearest first) whose maps frame `frame` keeps from an earlier
