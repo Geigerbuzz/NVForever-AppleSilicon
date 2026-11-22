@@ -437,7 +437,10 @@ pub struct ConsolePlugin;
 
 impl Plugin for ConsolePlugin {
     fn build(&self, app: &mut App) {
-        let aid = match std::env::var("NVF_PLAY_TEST_CONSOLE") {
+        // `NVF_START_CONSOLE` (2026-11-22): the same lines for a game played by hand (a set
+        // stat for a walk): not an `NVF_PLAY_TEST_*` name, so the run is not unattended and
+        // the window keeps the mouse.
+        let aid = match std::env::var("NVF_PLAY_TEST_CONSOLE").or_else(|_| std::env::var("NVF_START_CONSOLE")) {
             Ok(v) => parse_aid(&v).unwrap_or_else(|e| {
                 warn!("NVF_PLAY_TEST_CONSOLE: {e}");
                 Vec::new()
