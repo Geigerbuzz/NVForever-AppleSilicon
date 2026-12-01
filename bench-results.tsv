@@ -1,0 +1,57 @@
+label	config	frames	mean_ms	p50_ms	p95_ms	p99_ms	slowest1pct_ms	moved_units	status
+enhanced-msaa1	--graphics enhanced --msaa 1	338	143.70	204.95	249.27	389.27	1377.24	0	STOOD_STILL
+enhanced-msaa1	--graphics enhanced --msaa 1	356	136.45	202.99	246.78	281.70	1212.30	11385	ok
+vanilla-msaa1	--graphics vanilla --msaa 1	2186	23.53	20.27	28.39	85.53	262.77	11407	ok
+enhanced-msaa1	--graphics enhanced --msaa 1	2374	21.82	19.22	25.95	74.86	220.21	11410	ok
+enhanced-msaa1-fsr-quality	--graphics enhanced --msaa 1 --fsr quality	2285	22.81	20.29	27.54	76.33	234.34	11412	ok
+enhanced-msaa1-fsr-performance	--graphics enhanced --msaa 1 --fsr performance	2281	22.77	20.13	26.97	79.39	222.90	11410	ok
+enhanced-msaa1-noshadow	--graphics enhanced --msaa 1 --no-sun-shadows	2534	20.56	18.29	24.73	71.39	202.29	11410	ok
+enhanced-msaa1-1080p	--graphics enhanced --msaa 1	2286	22.30	19.72	26.28	78.45	221.55	11420	ok
+enhanced-msaa1-lighting	--graphics enhanced --msaa 1	2259	22.71	19.92	27.13	83.60	238.22	11407	ok
+let-radiant	--play --graphics enhanced --msaa 1	2259	22.71	19.92	27.13	83.60	238.22	0	STOOD_STILL
+let-radiant	--graphics enhanced --msaa 1	351	138.11	202.60	252.71	278.01	1171.97	11330	ok
+profile-baseline	--graphics enhanced --msaa 1	1572	31.64	25.94	47.46	105.42	347.96	11407	ok
+mirror-fix	--graphics enhanced --msaa 1	2265	22.77	20.31	26.19	79.50	227.52	11413	ok
+profile-mirror	--graphics enhanced --msaa 1	1983	26.14	23.59	30.31	89.78	244.04	11424	ok
+profile-mirror2	--graphics enhanced --msaa 1	1990	26.08	23.50	29.84	87.89	248.84	11413	ok
+profile-mirror3	--graphics enhanced --msaa 1	1963	26.50	23.43	31.21	87.93	251.35	11407	ok
+profile-counts	--graphics enhanced --msaa 1	1947	26.76	23.96	31.46	88.37	244.85	11409	ok
+profile-counts2	--graphics enhanced --msaa 1	1963	26.58	23.79	30.64	89.73	248.43	11410	ok
+profile-cache	--graphics enhanced --msaa 1	2148	24.12	21.68	28.59	84.39	225.31	11414	ok
+profile-wide	--graphics enhanced --msaa 1	2134	24.33	21.80	28.46	85.09	229.70	11418	ok
+profile-skip	--graphics enhanced --msaa 1	2116	24.53	21.82	29.46	85.37	227.78	11413	ok
+profile-skip2	--graphics enhanced --msaa 1	2125	24.52	21.81	28.95	84.96	233.49	11418	ok
+release-keys	--graphics enhanced --msaa 1	2396	21.63	18.04	25.23	77.00	225.39	11407	ok
+let-loop-fixed	--graphics enhanced --msaa 1	364	135.58	197.62	248.36	279.51	1181.61	11336	ok
+latency-1	--graphics enhanced --msaa 1	2281	22.88	20.86	26.19	73.35	224.61	11412	ok
+latency-3	--graphics enhanced --msaa 1	2557	20.42	17.05	25.23	60.93	200.90	11416	ok
+latency-4	--graphics enhanced --msaa 1	2417	21.64	18.33	25.50	73.12	204.71	11416	ok
+latency-3-clean	--graphics enhanced --msaa 1	2416	21.64	18.15	25.43	73.69	214.57	11407	ok
+latency-3-repeat	--graphics enhanced --msaa 1	2403	21.70	18.30	25.77	65.72	206.46	11416	ok
+hash-ab	--graphics enhanced --msaa 1	2398	21.80	18.52	25.72	73.26	220.47	11412	ok
+levers-occ-off-hz-120	--graphics enhanced --msaa 1	2598	19.30	16.69	24.95	85.28	215.43	11413	ok
+levers-occ-off-hz-60	--graphics enhanced --msaa 1	3093	16.88	15.46	23.17	59.18	167.17	11412	ok
+levers-occ-on-hz-120	--graphics enhanced --msaa 1 --occlusion-culling	2673	19.21	16.61	24.33	82.12	217.75	11418	ok
+levers-occ-on-hz-60	--graphics enhanced --msaa 1 --occlusion-culling	2466	20.65	17.14	26.49	80.10	209.41	11380	ok
+probe-occ-hz60	--graphics enhanced --msaa 1 --occlusion-culling	2451	20.30	16.95	28.68	82.22	224.22	11407	ok
+profile-levers	--graphics enhanced --msaa 1 --occlusion-culling	2142	22.79	18.89	31.31	82.92	241.04	11413	ok
+final-batch	--graphics enhanced --msaa 1 --occlusion-culling	2172	23.14	18.72	28.69	85.73	254.57	11401	ok
+ab-oldbin	--graphics enhanced --msaa 1 --occlusion-culling	2337	21.79	17.72	25.42	76.52	222.54	11413	ok
+ab-nolamps	--graphics enhanced --msaa 1 --occlusion-culling	2210	22.99	18.90	28.66	78.02	233.73	11413	ok
+ab-noplugins	--graphics enhanced --msaa 1 --occlusion-culling	2437	21.31	17.47	25.19	75.72	218.05	11418	ok
+ab-noencounters	--graphics enhanced --msaa 1 --occlusion-culling	2426	21.29	17.42	25.31	70.87	213.24	11407	ok
+ab-singleexec	--graphics enhanced --msaa 1 --occlusion-culling	2519	20.53	17.06	24.94	68.44	193.40	11413	ok
+ab-noassets	--graphics enhanced --msaa 1 --occlusion-culling	1968	25.41	21.59	36.85	89.89	300.96	11413	ok
+base-single-full	--graphics enhanced --msaa 1 --occlusion-culling	2225	22.58	18.31	25.63	79.82	237.17	11413	ok
+ab-small	--graphics enhanced --msaa 1 --occlusion-culling	2307	22.01	17.74	25.83	74.82	223.59	11413	ok
+sample-run	--graphics enhanced --msaa 1 --occlusion-culling	2175	23.06	18.79	27.36	83.84	249.56	11407	ok
+sample-run2	--graphics enhanced --msaa 1 --occlusion-culling	2302	22.09	17.79	25.63	75.26	226.00	11413	ok
+sample-run3	--graphics enhanced --msaa 1 --occlusion-culling	2086	24.21	17.70	42.48	86.19	332.41	11390	ok
+sim-off	--graphics enhanced --msaa 1 --occlusion-culling	2915	17.45	14.78	22.96	71.62	209.15	11418	ok
+sim-on	--graphics enhanced --msaa 1 --occlusion-culling	2464	20.37	16.59	29.89	84.99	241.92	11407	ok
+noprobe-old	--graphics enhanced --msaa 1 --occlusion-culling	2383	21.22	17.30	27.40	84.31	248.37	11413	ok
+pool4	--graphics enhanced --msaa 1 --occlusion-culling	2460	20.33	16.83	28.13	82.74	231.06	11418	ok
+sample-best	--graphics enhanced --msaa 1 --occlusion-culling	2035	23.26	17.16	31.90	94.29	393.40	11407	ok
+profile-best	--graphics enhanced --msaa 1 --occlusion-culling	2149	23.64	19.21	35.65	85.24	246.24	11413	ok
+sim2-on	--graphics enhanced --msaa 1 --occlusion-culling	0	0.00	0.00	0.00	0.00	0.00	11407	STOOD_STILL
+sim2-off	--graphics enhanced --msaa 1 --occlusion-culling	0	0.00	0.00	0.00	0.00	0.00	11407	STOOD_STILL

@@ -1,0 +1,310 @@
+# Terrain per-pixel cost: patch for NVForever (Apple/Metal, Goodsprings 1280x800)
+#
+# NOT BUILT, NOT RUN, NOT APPLIED to the tree. The diff below applies cleanly to
+# engine/nvforever/src/terrain.rs at cf8aa73 (`patch -p1 --dry-run` checked in a copy);
+# nothing under the repo was modified. Reasoning, sample arithmetic, measured anchors and
+# the acceptance method are in reports/exp-terrain.md; its section numbers are quoted here.
+#
+# What the hunks do, in the order the report ranks them (hunks appear in file order;
+# line numbers are the pre-patch file's):
+#
+#   A  spawn_terrain, layer child (:963)  add bevy::light::NotShadowCaster.
+#      A layer's triangles are the base's, coplanar with them, so the base already writes
+#      that depth into every shadow map. Expected 0.00-0.05 ms (whether the layers are in a
+#      shadow pass at all is not established: the engine's far-cascade census lists only 39
+#      non-reference meshes); visual risk NONE (the acceptance check is a pixel-identical
+#      screenshot). report §4.0
+#
+#   B  folds() (:484) + FOLD_TEXTURES/LayerDraw (:165)  fold without bindless textures:
+#      plain slots when the stage can bind 20 sampled textures and 6 samplers, which macOS
+#      Metal can (96/16) and the WebGPU floor cannot (16). 575 blended draws -> 0 at
+#      Goodsprings. Expected 0.35-0.60 ms; risk: surface-then-light vs lit-colour blending
+#      (documented: 0.07 % of pixels > 24/255 at four layers, 0.25 % at six), no geometry
+#      change. Read the startup line: "folded into its base's draw". report §4.1, §5
+#      NOTE: try the report's §5 Route A first (drop dlss::render_plugin's
+#      disabled_features on Apple). If that launch is clean, folds() is already true and
+#      this hunk is inert -- harmless, and the fallback if wgpu still refuses the group.
+#
+#   C  faint cutoff (:152, :685, :783, :857, :889)  a layer the cell itself paints whose
+#      peak opacity is under 5/255 is not drawn; a triangle all of whose corners are
+#      <= 1/255 is not built; layers inherited from a neighbour for an edge seam are
+#      exempt. Expected 0.05-0.15 ms; risk: a uniform <= 2 % tint loss over faint washes,
+#      no lines. One census line says what it took. report §4.3
+#
+#   D  `NVF_PLAY_TEST_TERRAIN_LAYERS=base` (:165, :921, :938, :958)  draws no layer at
+#      all: the ceiling measurement, to be run before the tuning runs (report §6.2 R0).
+#      `NVF_PLAY_TEST_TERRAIN_FAINT=<0..1>` sweeps C's cutoff.
+#
+# Two sketches are prose at the end (E, F) because they touch terrain.wesl / the render
+# loop, which this round could not compile: the folded shader configuration has never been
+# built on Apple (folds are off, so no TerrainMaterial exists and no pipeline is created).
+
+--- a/engine/nvforever/src/terrain.rs
++++ b/engine/nvforever/src/terrain.rs
+@@ -152,6 +152,16 @@
+ pub const FOLDED_LAYERS: usize = 6;
+ pub const FOLDED_LAYERS_WITH_UV: usize = 4;
+ 
++/// Opacity a layer never reaches over a quadrant (its peak) below which the layer is not
++/// drawn: 5/255 is the faintest blend band of the landscape, under 2 % of the ground's
++/// colour [engineering choice]. Layers a cell inherits from a neighbour for an edge seam
++/// are never dropped (that would draw the seam; [`drawn_layers`]).
++pub const FAINT_LAYER: f32 = 5.0 / 255.0;
++
++/// Opacity at or below which a layer's triangle is not built: at 1/255 a painted triangle
++/// moves no pixel by a whole level of the 8-bit picture [engineering choice].
++pub const FAINT_TRIANGLE: f32 = 1.0 / 255.0;
++
+ /// How many layers a quadrant folds with textures repeating every `tile` units: all
+ /// [`FOLDED_LAYERS`] when a cell holds a whole number of repeats (16 at the game's 256),
+ /// since the texture coordinate of a vertex is then its place in the cell over `tile`,
+@@ -162,6 +172,38 @@
+     } else {
+         FOLDED_LAYERS_WITH_UV
+     }
++}
++
++/// Sampled textures a stage needs to fold six layers without bindless tables: the six
++/// diffuse and six normal maps, the burn map, and StandardMaterial's own six (base
++/// colour, normal, emissive, metallic-roughness, occlusion and the lightmap slot).
++/// `max_sampled_textures_per_shader_stage` is 96 on macOS Metal
++/// (vendor/wgpu-hal/src/metal/adapter.rs:847-853) and 16 at the WebGPU floor.
++pub const FOLD_TEXTURES: u32 = 20;
++
++/// Samplers a stage needs for the same (StandardMaterial's six; the layers reuse the base
++/// colour sampler).
++pub const FOLD_SAMPLERS: u32 = 6;
++
++/// How a quadrant's layers are drawn (module notes, "One draw for the base and its first
++/// layers"). `Blend` and `BaseOnly` are the measurement forms of test aid
++/// `NVF_PLAY_TEST_TERRAIN_LAYERS`; `BaseOnly` draws no layer at all, which is the most any
++/// layer change can save (reports/exp-terrain.md §6.2 R0).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LayerDraw {
++    Fold,
++    Blend,
++    BaseOnly,
++}
++
++/// The test aid `NVF_PLAY_TEST_TERRAIN_LAYERS` (`blended`, `base`); `Fold` otherwise.
++pub fn layer_draw() -> LayerDraw {
++    static KIND: OnceLock<LayerDraw> = OnceLock::new();
++    *KIND.get_or_init(|| match std::env::var("NVF_PLAY_TEST_TERRAIN_LAYERS").as_deref() {
++        Ok("blended") => LayerDraw::Blend,
++        Ok("base") => LayerDraw::BaseOnly,
++        _ => LayerDraw::Fold,
++    })
+ }
+ 
+ /// The landscape material of a quadrant whose first layers are folded into the base:
+@@ -479,16 +521,33 @@
+ 
+ impl TerrainMaterials<'_> {
+     /// Whether quadrants fold their first layers into the base (module notes): the GPU
+-    /// keeps materials' textures in bindless tables. Test aid `NVF_PLAY_TEST_TERRAIN_LAYERS=blended`:
+-    /// every layer keeps its blended draw, for comparing the two.
++    /// keeps materials' textures in bindless tables, or can bind the extension's plain ones
++    /// beside StandardMaterial's. Test aid `NVF_PLAY_TEST_TERRAIN_LAYERS=blended`: every
++    /// layer keeps its blended draw, for comparing the two; `=base`: no layer is drawn at
++    /// all.
+     pub fn folds(&self) -> bool {
+-        static BLENDED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-        if *BLENDED.get_or_init(|| std::env::var("NVF_PLAY_TEST_TERRAIN_LAYERS").is_ok_and(|v| v == "blended")) {
++        if layer_draw() != LayerDraw::Fold {
+             return false;
+         }
+         static ONCE: std::sync::Once = std::sync::Once::new();
+-        let folds = self.device.as_ref().is_some_and(|d| bevy::render::material_bind_groups::material_uses_bindless_resources::<TerrainMaterial>(d));
+-        ONCE.call_once(|| info!("terrain: the first {} texture layers of a quadrant are {} (render device {})", folded_layers(self.settings.tile), if folds { "folded into its base's draw" } else { "blended over it, as every layer" }, if self.device.is_some() { "known" } else { "not known" }));
++        // Bindless is not required for the fold: [`TerrainLayers`] declares its 13 textures
++        // as plain slots too (terrain.rs:200-227) and terrain.wesl has the @if(!BINDLESS)
++        // reads. Without either, every layer keeps its blended draw.
++        let folds = self.device.as_ref().is_some_and(|d| {
++            bevy::render::material_bind_groups::material_uses_bindless_resources::<TerrainMaterial>(d)
++                || (d.limits().max_sampled_textures_per_shader_stage >= FOLD_TEXTURES
++                    && d.limits().max_samplers_per_shader_stage >= FOLD_SAMPLERS)
++        });
++        ONCE.call_once(|| {
++            info!(
++                "terrain: the first {} texture layers of a quadrant are {} (render device {}, {} sampled textures and {} samplers a stage at most)",
++                folded_layers(self.settings.tile),
++                if folds { "folded into its base's draw" } else { "blended over it, as every layer" },
++                if self.device.is_some() { "known" } else { "not known" },
++                self.device.as_ref().map_or(0, |d| d.limits().max_sampled_textures_per_shader_stage),
++                self.device.as_ref().map_or(0, |d| d.limits().max_samplers_per_shader_stage),
++            )
++        });
+         folds
+     }
+ }
+@@ -682,7 +741,7 @@
+     // drawing them over whole quadrants cost about a millisecond of blended terrain a
+     // frame outdoors at 1440p, docs/design/frame-rate-audit.md, terrain texture layers,
+     // #1886].
+-    let paints = |t: [u32; 3]| alpha.is_none_or(|a| t.iter().any(|&v| a[v as usize] > 0.0));
++    let paints = |t: [u32; 3]| alpha.is_none_or(|a| t.iter().any(|&v| a[v as usize] > FAINT_TRIANGLE));
+     for r in 0..QUAD_SIDE - 1 {
+         for c in 0..QUAD_SIDE - 1 {
+             let i = (r * QUAD_SIDE + c) as u32;
+@@ -782,6 +841,33 @@
+     alpha
+ }
+ 
++/// The largest opacity a layer reaches over its quadrant.
++fn peak_alpha(l: &Layer) -> f32 {
++    l.alpha.iter().map(|&(_, o)| o).fold(0.0, f32::max)
++}
++
++/// The layers drawn: `stitched` less the faint ones the cell itself paints (module notes,
++/// [`stitch_layers`]). A layer the cell paints is dropped when its peak is under `faint`;
++/// one it inherited from a neighbour is kept whatever its peak.
++fn drawn_layers(own: &[Layer], stitched: &[Layer], faint: f32) -> Vec<Layer> {
++    let own_paints = |l: &Layer| own.iter().any(|o| !o.base && o.quadrant == l.quadrant && o.texture == l.texture);
++    stitched.iter().filter(|l| l.base || own_paints(l) || peak_alpha(l) > faint).cloned().collect()
++}
++
++/// The faint cutoff: test aid `NVF_PLAY_TEST_TERRAIN_FAINT` (a fraction), else
++/// [`FAINT_LAYER`]. Read once, at the first cell prepared.
++pub fn faint_layer() -> f32 {
++    static VALUE: OnceLock<f32> = OnceLock::new();
++    *VALUE.get_or_init(|| match std::env::var("NVF_PLAY_TEST_TERRAIN_FAINT").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
++        Some(v) if v.is_finite() && (0.0..=1.0).contains(&v) => v,
++        Some(_) => {
++            warn!("terrain: NVF_PLAY_TEST_TERRAIN_FAINT outside 0..=1; using {FAINT_LAYER}");
++            FAINT_LAYER
++        }
++        None => FAINT_LAYER,
++    })
++}
++
+ /// The opacity a cell's (or a neighbour's) layers give texture `tex` in quadrant `q`
+ /// (several layers of one texture: the most), `None` when no layer paints it there.
+ fn texture_grid(layers: &[Layer], q: u8, tex: Option<u32>) -> Option<Vec<f32>> {
+@@ -867,7 +953,8 @@
+ pub struct TerrainPrep {
+     /// The cell's landscape as the data has it (grass and footsteps read its layers).
+     pub land: Land,
+-    /// The layers drawn: the land's, stitched to the neighbours' ([`stitch_layers`]).
++    /// The layers drawn: the land's, stitched to the neighbours' ([`stitch_layers`]), less
++    /// the faint ones it paints ([`drawn_layers`]).
+     layers: Vec<Layer>,
+     meshes: HashMap<(u8, Option<usize>), Mesh>,
+     /// Each quadrant's base with its first [`folded_layers`] layers folded in
+@@ -886,7 +973,17 @@
+     land.heights.as_ref()?;
+     let parts = LandParts { heights: false, normals: false, colors: false, layers: true };
+     let around = neighbours.map(|n| n.and_then(|id| load_land(lo, schema, id, parts)).map(|l| l.layers));
+-    let layers = stitch_layers(&land.layers, &around);
++    let stitched = stitch_layers(&land.layers, &around);
++    let faint = faint_layer();
++    let layers = drawn_layers(&land.layers, &stitched, faint);
++    // One line a run: what the first cell holds and what the cutoff took (reports/
++    // exp-terrain.md §4.3). A diagnostic, like the overflow line in `spawn_terrain`.
++    static CENSUS: std::sync::Once = std::sync::Once::new();
++    CENSUS.call_once(|| {
++        let dropped = stitched.len() - layers.len();
++        let most = (0..4u8).map(|q| layers.iter().filter(|l| !l.base && l.quadrant == q).count()).max().unwrap_or(0);
++        info!("terrain: first cell: {dropped} of {} stitched layer records under the faint cutoff {faint}, {most} layers in its fullest quadrant, {} base records", stitched.len(), layers.iter().filter(|l| l.base).count());
++    });
+     let origin = Vec2::new(grid.0 as f32 * fnv_world::CELL_SIZE, grid.1 as f32 * fnv_world::CELL_SIZE);
+     let mut meshes = HashMap::new();
+     let mut folded = HashMap::new();
+@@ -920,6 +1017,8 @@
+ pub fn spawn_terrain(commands: &mut Commands, cell: Entity, world: &WorldData, prep: TerrainPrep, tm: &mut TerrainCtx) -> Land {
+     let TerrainPrep { land, layers: drawn, mut meshes, mut folded, tile } = prep;
+     let folds = tm.tm.folds();
++    // Test aid `NVF_PLAY_TEST_TERRAIN_LAYERS=base`: the base quadrants only.
++    let base_only = layer_draw() == LayerDraw::BaseOnly;
+     let most = folded_layers(tile);
+     // The repeat for the shader to work the texture coordinate out with, 0 when the mesh
+     // carries the coordinate.
+@@ -935,7 +1034,7 @@
+         // The first layers folded into the base's draw (module notes), when each of them
+         // has a texture; otherwise the base alone and every layer blended over it.
+         let mut blended_from = 0;
+-        let folded_mat = match folded.remove(&q).filter(|_| folds) {
++        let folded_mat = match folded.remove(&q).filter(|_| folds && !base_only) {
+             Some(mesh) => {
+                 let first: Option<Vec<String>> = layers.iter().take(most).map(|(_, l)| tm.texture_of(world, l.texture)).collect();
+                 first.and_then(|first: Vec<String>| Some((mesh, tm.folded_material(tex.clone(), &first, shader_tile)?, first.len())))
+@@ -955,12 +1054,19 @@
+                 commands.entity(cell).with_child((Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY, LandMesh));
+             }
+         }
++        if base_only {
++            continue;
++        }
+         for (rank, (i, l)) in layers.into_iter().enumerate().skip(blended_from) {
+             let Some(tex) = tm.texture_of(world, l.texture) else { continue };
+             let Some(mat) = tm.layer_material(tex, rank) else { continue };
+             if let Some(mesh) = meshes.remove(&(q, Some(i))) {
+                 let mesh = tm.assets.meshes.add(mesh);
+-                commands.entity(cell).with_child((Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY, LandMesh));
++                // A layer is the base's triangles, coplanar with them: the base already
++                // writes this depth into every shadow map, so the layer repeats it (and
++                // z-fights it). No shadow changes; it only stops this draw being
++                // submitted to the shadow passes (reports/exp-terrain.md §4.0).
++                commands.entity(cell).with_child((Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY, LandMesh, bevy::light::NotShadowCaster));
+                 tm.tm.cache.layers += 1;
+                 if blended_from > 0 {
+                     overflow += 1;
+
+# =============================================================================
+# E. SKETCH (not diffed): terrain.wesl -- skip a layer per fragment, explicitly
+# =============================================================================
+#
+# The fold's own flaw: the plain loop (terrain.wesl:404-417) samples every folded layer at
+# every fragment of the quadrant, whether or not the layer is painted there -- documented as
+# why the fold only bought 0.2 ms on the 3070 (docs/design/frame-rate-audit.md:949-950).
+# With six folded layers that is 1 + 6 diffuse and 6 normal fetches a pixel, against the
+# blended path's ~2.2 + 2.2: the fold wins on shadow taps and blend traffic, not on fetches.
+#
+# A per-fragment skip cannot use textureSampleBias: opacity[k] is interpolated, so the branch
+# is non-uniform and naga rejects an implicitly differentiated sample inside it. Take the
+# gradients once, before the loop, and use textureSampleGrad -- the anti-tiling path's own
+# pattern (terrain.wesl:245-257, 464). TerrainLayersUniform.height.w is unused
+# ("reserved", terrain.rs:234), so the cutoff needs no new binding.
+#
+#   // beside layer_diffuse (:173) and layer_normal (:196), a gradient variant:
+#   fn layer_diffuse_grad(k: u32, instance_index: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+#       @if(!BINDLESS) {
+#           if k == 1u { return textureSampleGrad(diffuse1, pbr_bindings::base_color_sampler, uv, dx, dy); }
+#           ... 2u..5u as in layer_diffuse ...
+#           return textureSampleGrad(diffuse0, pbr_bindings::base_color_sampler, uv, dx, dy);
+#       }
+#       @if(BINDLESS) { ... textureSampleGrad(bindless_textures_2d[t], sampler, uv, dx, dy) ... }
+#   }
+#
+#   // fragment(): move the `standard`/`uv` block (:397-399) above the
+#   // pbr_input_from_standard_material call (:394) -- uv does not depend on it -- then:
+#   let layer_dx = dpdx(uv);
+#   let layer_dy = dpdy(uv);
+#   let bias = exp2(view.mip_bias);            // textureSampleGrad takes no bias
+#   let cutoff = layer_cutoff(in.instance_index);   // the material's .height.w
+#   for (var k = 0u; k < min(counts.x, 6u); k += 1u) {
+#       if (saturate(opacity[k]) <= cutoff) { continue; }
+#       let texel = layer_diffuse_grad(k, in.instance_index, uv, layer_dx * bias, layer_dy * bias);
+#       ... the rest of the plain path unchanged ...
+#   }
+#
+# Expected +0.10..0.25 ms on top of B at 1280x800 [I]. Risk: a contour line where the
+# interpolated opacity crosses the cutoff; keep it at 2..4/255, or widen it to a band
+# (share *= saturate((o - cutoff) / cutoff)) and lose part of the saving.
+#
+# =============================================================================
+# F. SKETCH (not diffed): terrain.rs -- a distance budget for the layers
+# =============================================================================
+#
+# Past ~2,000 units a 512x512 landscape texture over its 256-unit repeat is at mip 2-3: its
+# fine structure is gone and a layer contributes mostly its mip-averaged colour. Keep the
+# two layers with the largest peak_alpha (C) past LAYER_BUDGET_NEAR, and none past
+# LAYER_BUDGET_FAR. Give each quadrant child a component with its centre and the two
+# materials (folded-6, folded-2) and swap MeshMaterial3d on a bucket change with hysteresis,
+# as fades.rs and draw_distance.rs already do for objects. folded_material is keyed by
+# (base, layers, tile > 0) (terrain.rs:560-583), so the second material costs nothing extra
+# to build at load.
+#
+# Expected 0.05..0.15 ms at this pose, more at Novac/Strip vistas [I]. Risk: popping at the
+# swap (hysteresis), and a colour shift where a dropped layer carried the average -- bound
+# the dropped set by peak share so the shift stays within what a mip-averaged texture
+# difference is worth.

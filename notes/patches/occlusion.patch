@@ -1,0 +1,179 @@
+diff --git a/docs/spec-notes/level-design.md b/docs/spec-notes/level-design.md
+index 66af75ad3..d8d7be602 100644
+--- a/docs/spec-notes/level-design.md
++++ b/docs/spec-notes/level-design.md
+@@ -244,8 +244,10 @@ work in New Vegas.
+   matches the wall's corner stones only as half extents, so the reading is not in doubt.
+   The original tests multibounds only, so that sign would stay unless it belonged to
+   one; per-mesh tests are not safe outdoors. `--occlusion-planes-outdoors` uses the
+-  exterior planes too (for measuring). In the interiors checked, the pictures with and
+-  without were the same.
++  exterior planes too: a supported opt-in, kept off by default for the reason above
++  (the Divide's linear exteriors have 7–10 planes each). The eye is the world view's
++  camera (`fly::WorldCamera`), so `--pos` screenshots and benchmarks test planes as
++  `--play` does. In the interiors checked, the pictures with and without were the same.
+ 
+ ### 3.3 Distance, LOD and static collections
+ 
+@@ -494,7 +496,7 @@ scripts, so picking one up is detected from a trigger with `GetHasNote`
+ | T6 | "Physics sensors (5D)" | detection is the physics engine's collision | layer5.md §3.4 table already says physics sensors; the implementation is geometric | docs/design/layer5.md §3.4 vs layer5-play.md §3 | consistent with the plan, not with the interim code |
+ | C1 | Room/portal culling | rooms, portals, unbounded space, portal frusta (§3.1) | built (#606): in interiors only the rooms seen through portals are drawn; membership by box overlap grown by 32 units, the narrower frustum a screen rectangle, everything drawn with the camera in no room (never the void); portals wholly behind an occlusion plane are not followed (C3); `--no-room-culling` turns it off | `engine/nvforever/src/rooms.rs`, smoke `rooms-repconn` | simplified (performance; the original can show "the void" where portals are missing, NVForever does not) |
+ | C2 | Moved objects and rooms | a settled object is drawn only with its original room [Optimization] | dropped items, actors and effects are never room-culled; moved objects are always drawn | `engine/nvf-play/src/dropped.rs`, world.rs | difference (fidelity edge case) |
+-| C3 | Multibounds and occlusion planes | per-frame occlusion test of multibounds against plane frusta [Occlusion] | built (#1434): occlusion planes in interiors hide the placed objects' meshes wholly behind one plane, each by its own bounds, and stop portals wholly behind one; outdoors only with `--occlusion-planes-outdoors` (a Primm plane pokes above its wall, §3.2); multibounds are not used (§13 question 8); `--no-occlusion-planes` turns it off | `engine/nvforever/src/occlusion.rs`, `rooms.rs`, smoke `occlusion-planes-vault21` | simplified (performance only; per-mesh bounds instead of multibounds) |
++| C3 | Multibounds and occlusion planes | per-frame occlusion test of multibounds against plane frusta [Occlusion] | built (#1434): occlusion planes in interiors hide the placed objects' meshes wholly behind one plane, each by its own bounds, and stop portals wholly behind one; exteriors with `--occlusion-planes-outdoors` (a supported opt-in: a Primm plane pokes above its wall, §3.2); the eye is the world view's camera, so `--pos` and `--play` cull alike; multibounds are not used (§13 question 8); `--no-occlusion-planes` turns it off | `engine/nvforever/src/occlusion.rs`, `rooms.rs`, smoke `occlusion-planes-vault21` | simplified (performance only; per-mesh bounds instead of multibounds) |
+ | C4 | XPRM bounds | (room edges must meet; portals snap to faces) | physics.md §4.1: half extents [hypothesis] | `crates/fnv-phys/src/primitive.rs`, physics.md §4.1 | **settled by our data**: 1,298 of 1,341 portal centres on a room face as half extents, 0 as full extents (§3.1) |
+ | C5 | Object fade by bounds | objects fade in at a distance growing with their bounds [Static Collections] | all objects of loaded cells are drawn at any distance; fades exist only per cell and for LOD | `engine/nvforever/src/fade.rs`, layer3.md §2.2 | difference |
+ | L1 | Light radius | radius set per reference [Lighting] | range = base radius + `XRDS` (`placed_light_radius`); SSIM up on all seven interior frames (world.md §8) | `engine/nvforever/src/lights.rs`, `crates/fnv-world/src/lighting.rs`, world.md §8 | **settled** (2026-10-09) |
+diff --git a/engine/nvforever/src/main.rs b/engine/nvforever/src/main.rs
+index ccc61c52e..2072c03a4 100644
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@ -309,8 +309,10 @@ struct Args {
+     /// Occlusion planes hide nothing (rooms.rs, occlusion.rs).
+     #[arg(long)]
+     no_occlusion_planes: bool,
+-    /// Use the occlusion planes of exterior cells too (off by default: some poke out of
+-    /// their walls and would hide what is seen over them; occlusion.rs).
++    /// Use the authored occlusion planes of exterior cells too (rooms.rs, occlusion.rs).
++    /// Off by default: some exterior planes stand above the wall they describe (the Primm
++    /// roof sign), and the per-mesh test would hide what is seen past them. On, it suits
++    /// the long linear exteriors with many planes (the Divide's have 7-10 each).
+     #[arg(long)]
+     occlusion_planes_outdoors: bool,
+     /// Seconds a streamed cell takes to fade in or out against the distant LOD; 0 swaps
+diff --git a/engine/nvforever/src/occlusion.rs b/engine/nvforever/src/occlusion.rs
+index 2ff742a82..034423d19 100644
+--- a/engine/nvforever/src/occlusion.rs
++++ b/engine/nvforever/src/occlusion.rs
+@@ -19,19 +19,26 @@
+ //!   volume is convex, so the whole mesh is then behind that plane. Planes are not joined:
+ //!   a mesh seen past the edge between two planes stays drawn.
+ //! - **The eye on the plane** (closer than [`EYE_MIN`]): the plane hides nothing.
+-//! - **Interiors only by default** [engineering choice]: the exterior planes are not all
+-//!   inside their walls. At Primm, plane 0x00177B3D (z 5,776–6,256) lies in a retaining
+-//!   wall whose mesh reaches z 6,168, so the plane stands 88 units above it and hid the
+-//!   letters of a roof sign seen over it [observed, 2026-11-06 screenshots with and
+-//!   without]. The original tests only multibounds against planes, which would not hide
+-//!   that sign unless it were in one; per-mesh tests are not safe there. In the interiors
+-//!   checked the planes fit their walls (RocketLabMid's tile one room's walls exactly,
+-//!   level-design.md §3.2) and the pictures were the same. `--occlusion-planes-outdoors`
+-//!   uses the exterior planes too, for measuring.
+-//!
+-//! `--no-occlusion-planes` turns it off everywhere; `NVF_PLAY_TEST_OCCLUSION_CYCLE=<seconds>` turns
+-//! it off and on again every that many seconds of real time, to compare frame times in
+-//! one run.
++//! - **The eye** is the world view's camera (`fly::WorldCamera`, read in `rooms.rs`): the
++//!   free camera of `--cell`/`--pos` runs, the same entity `--play` also marks
++//!   `PlayerCamera`. Reading only `PlayerCamera` left every screenshot, benchmark and
++//!   `--pos` run without an eye, so no plane was ever tested there (the 2026-11-16 Big MT
++//!   measurement). Play is unchanged: it is that same camera.
++//! - **Interiors by default, exteriors opt-in** [engineering choice]: the exterior planes
++//!   are not all inside their walls. At Primm, plane 0x00177B3D (z 5,776–6,256) lies in a
++//!   retaining wall whose mesh reaches z 6,168, so the plane stands 88 units above it and
++//!   hid the letters of a roof sign seen over it [observed, 2026-11-06 screenshots with
++//!   and without]. The original tests only multibounds against planes, which would not
++//!   hide that sign unless it were in one; per-mesh tests are not safe there. In the
++//!   interiors checked the planes fit their walls (RocketLabMid's tile one room's walls
++//!   exactly, level-design.md §3.2) and the pictures were the same.
++//!   `--occlusion-planes-outdoors` is the supported opt-in for exteriors, where planes
++//!   cover long linear sightlines (the Divide's exteriors have 7–10 each). It stays off
++//!   by default because a plane larger than its wall can hide what is seen past it — the
++//!   Primm case above — so turning it on is the owner's decision per worldspace, and the
++//!   pictures have to be checked. `--no-occlusion-planes` turns planes off everywhere;
++//!   `NVF_PLAY_TEST_OCCLUSION_CYCLE=<seconds>` turns them off and on again every that many
++//!   seconds of real time, to compare frame times in one run.
+ 
+ use crate::world::WorldData;
+ use bevy::prelude::*;
+diff --git a/engine/nvforever/src/rooms.rs b/engine/nvforever/src/rooms.rs
+index c6a4ae394..31976fbe1 100644
+--- a/engine/nvforever/src/rooms.rs
++++ b/engine/nvforever/src/rooms.rs
+@@ -31,13 +31,19 @@
+ //! - **The narrower frustum** is a screen rectangle: a portal's corners projected, their
+ //!   bounding rectangle cut by the rectangle the room was seen through. A portal with a
+ //!   corner behind the camera passes the whole rectangle on (the camera is in or near it).
++//! - **The eye** is the world view's camera, [`crate::fly::WorldCamera`]: the free camera
++//!   `--cell`/`--pos` runs fly, which `--play` also marks `PlayerCamera` (the same entity,
++//!   so play is unchanged). Finding `PlayerCamera` here would leave every screenshot,
++//!   benchmark and `--pos` run with no eye at all, so rooms and planes would silently do
++//!   nothing there (the 2026-11-16 Big MT measurement, 3,994 refs at 16.67-18.32 ms).
+ //! - **No room**: with the camera in no room (outside the boxes, in a cell without rooms,
+-//!   or with no player camera), everything is drawn: never the void.
+-//! - **Occlusion planes** (§3.2, `occlusion.rs`), in interiors (outdoors only with
+-//!   `--occlusion-planes-outdoors`, see `occlusion.rs`): a mesh
+-//!   wholly in the volume a plane hides from the eye is hidden too, and a portal wholly
+-//!   in it is not followed. Multibounds are not used: each mesh is tested by its own
+-//!   bounds (which references are multibounds in New Vegas is open, §13).
++//!   or with no world camera), everything is drawn: never the void.
++//! - **Occlusion planes** (§3.2, `occlusion.rs`), in interiors; in exteriors too with
++//!   `--occlusion-planes-outdoors` (a supported opt-in, off by default: see
++//!   `occlusion.rs`): a mesh wholly in the volume a plane hides from the eye is hidden
++//!   too, and a portal wholly in it is not followed. Multibounds are not used: each mesh
++//!   is tested by its own bounds (which references are multibounds in New Vegas is open,
++//!   §13).
+ //!
+ //! A culled mesh is moved to render layer [`CULL_LAYER`], which no camera or light sees;
+ //! the meshes this module hides are marked [`RoomHidden`] and given back the default
+@@ -495,7 +501,12 @@ fn cull(
+     mut commands: Commands,
+     time: Res<Time<Real>>,
+     mut rooms: ResMut<Rooms>,
+-    camera: Query<(&Camera, &GlobalTransform), With<nvf_play::PlayerCamera>>,
++    // The world view's camera (`fly::WorldCamera`), not `PlayerCamera`: that marker joins
++    // it only with `--play` (main.rs `setup`), so every `--cell`/`--pos` run — screenshots,
++    // benchmarks — used to find no eye here and every plane test silently did nothing
++    // (the 2026-11-16 Big MT window). The two are the same entity in `--play`, so play
++    // draws exactly what it did.
++    camera: Query<(&Camera, &GlobalTransform), crate::fly::WorldCamera>,
+     mut meshes: Query<(Entity, &InRooms, &mut GameBounds, Ref<GlobalTransform>, &Aabb, Has<RoomHidden>, Option<&RenderLayers>)>,
+ ) {
+     let rooms = &mut *rooms;
+@@ -717,4 +728,47 @@ mod tests {
+         let behind: Vec<Vec3> = corners.iter().map(|c| Vec3::new(-100.0 - c.x.abs(), c.y, c.z)).collect();
+         assert_eq!(portal_rect(&behind, &camera()), None);
+     }
++
++    /// The eye is the world view's camera (`fly::WorldCamera`), which `--pos` runs fly and
++    /// `--play` marks `PlayerCamera` on the same entity. Reading only `PlayerCamera` left
++    /// every screenshot, benchmark and `--pos` run without an eye, so the planes hid
++    /// nothing there (the 2026-11-16 Big MT measurement, 3,994 refs at 16.67-18.32 ms).
++    #[test]
++    fn planes_use_the_world_camera_not_only_the_player_camera() {
++        // A wall plane at game x = 100 (the module's own wall) and a box wholly behind it.
++        let app_with = |fly_cam: bool| -> (App, Entity) {
++            let mut app = App::new();
++            app.init_resource::<Time<Real>>()
++                .insert_resource(Rooms { planes: vec![Plane::new(1, Vec3::new(100.0, 0.0, 0.0), Mat3::IDENTITY, Vec3::new(0.5, 100.0, 50.0))], ..default() })
++                .add_systems(Update, cull);
++            {
++                let mut cam = app.world_mut().spawn((Camera3d::default(), Transform::default()));
++                if fly_cam {
++                    cam.insert(crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 800.0 });
++                }
++            }
++            let mesh = app
++                .world_mut()
++                .spawn((
++                    InRooms(Vec::new()),
++                    GameBounds(Vec3::new(150.0, -10.0, -10.0), Vec3::new(200.0, 10.0, 10.0)),
++                    Transform::from_xyz(175.0, 0.0, 0.0),
++                    Aabb::from_min_max(Vec3::new(-25.0, -10.0, -10.0), Vec3::new(25.0, 10.0, 10.0)),
++                ))
++                .id();
++            (app, mesh)
++        };
++
++        let (mut app, mesh) = app_with(true);
++        app.update();
++        assert!(app.world().entity(mesh).contains::<RoomHidden>(), "the free camera's plane hides the box behind it");
++        assert_eq!(app.world().entity(mesh).get::<RenderLayers>(), Some(&RenderLayers::layer(CULL_LAYER)));
++
++        // A camera that is not the world view is no eye: nothing is hidden, as when a menu's
++        // camera is the active one.
++        let (mut app, mesh) = app_with(false);
++        app.update();
++        assert!(!app.world().entity(mesh).contains::<RoomHidden>(), "no world camera: nothing hidden");
++        assert!(app.world().entity(mesh).get::<RenderLayers>().is_none());
++    }
+ }

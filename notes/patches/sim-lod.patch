@@ -1,0 +1,395 @@
+diff --git a/engine/nvforever/src/locomotion.rs b/engine/nvforever/src/locomotion.rs
+--- a/engine/nvforever/src/locomotion.rs
++++ b/engine/nvforever/src/locomotion.rs
+@@ -7,6 +7,7 @@
+ //! [`Locomotion::turn`] from AI. A standing actor is turned on the spot by [`TurnTo`]
+ //! (actors.md §8.9), which plays its turn clip; `--actor-turn-test` ([`TurnTest`]) tries it.
+ 
++use bevy::camera::primitives::Frustum;
+ use bevy::prelude::*;
+ use bevy::tasks::{ComputeTaskPool, ParallelSliceMut};
+ use fnv_actor::locomotion::{choose, direction, hurt_move_in, wrap01, Blend, Body, Choice, ClipInfo, LocomotionSet, Move, Slot, HURT_FOLDER, RATE_MAX, RATE_MIN};
+@@ -35,6 +36,31 @@
+ /// base meshes archive listing, 2026-10-18]. Loaded together ([`ClipSet::swim_from`]).
+ pub const SWIM_STANCES: [&str; 2] = ["swimmt", "swim"];
+ 
++/// Animation LOD (mode 1 and up, `--anim-lod`): actors beyond this distance from the
++/// camera sample their pose every other frame instead of every frame, and beyond
++/// [`LOD_FAR`] every fourth. The near distance is the foot IK's and the head tracking's
++/// reach (`foot_ik::ACTIVE_RADIUS`, `head_look::ACTIVE_RADIUS`): where the engine already
++/// stops correcting a pose against the ground and the player.
++pub const LOD_NEAR: f32 = crate::foot_ik::ACTIVE_RADIUS;
++/// … and every fourth beyond this (twice the near distance, about 72 m).
++pub const LOD_FAR: f32 = 2.0 * LOD_NEAR;
++/// The sampling interval of each level, seconds: every frame, 30 a second, 15 a second.
++/// Time-based, so on a frame rate below the interval nothing is skipped.
++const LOD_INTERVAL: [f32; 3] = [0.0, 1.0 / 30.0, 1.0 / 15.0];
++/// An actor comes back down a level at this part of its threshold, so one at the edge
++/// does not switch every frame.
++const LOD_HYSTERESIS: f32 = 0.8;
++/// A pose is frozen (mode 2) only after the actor has been out of every camera's view and
++/// beyond [`LOD_NEAR`] this long, seconds: a camera turned past a far actor for a moment
++/// does not freeze it.
++const LOD_FREEZE_AFTER: f32 = 0.5;
++/// A frozen pose is sampled this often even while out of view, seconds: a wake then shows
++/// at most this much idle phase at once (2 Hz instead of rule 1's 15).
++const LOD_FREEZE_SAMPLE: f32 = 0.5;
++/// The sphere a camera's frustum is tested against for an actor, game units: a person's
++/// height and a little room, so an actor at the edge of the view is not missed.
++const LOD_VIEW_RADIUS: f32 = 150.0;
++
+ /// One clip of a set: its tracks bound to the skeleton and what choosing needs to know
+ /// about it.
+ #[derive(Clone)]
+@@ -435,10 +461,37 @@
+     stand: Arc<ClipSet>,
+     sneak: Option<Arc<ClipSet>>,
+     hurt: Option<Arc<ClipSet>>,
++}
++
++/// An actor's animation level of detail ([`assign_lod`], `--anim-lod`): how often its
++/// pose is sampled, and whether it is frozen or asleep because no camera can see it.
++#[derive(Component, Debug, Clone, Copy, PartialEq)]
++pub struct AnimLod {
++    /// 0: every frame; 1: every other; 2: every fourth.
++    pub level: u8,
++    /// Seconds since the pose was last sampled.
++    pub owed: f32,
++    /// Out of every camera's view and far: the pose is held, not sampled (mode 2).
++    pub frozen: bool,
++    /// Seconds it has been out of view and far.
++    pub unseen: f32,
++    /// It was frozen last frame: a wake must not read the held placement as a step.
++    pub was_frozen: bool,
++    /// Sample this frame even though frozen (the periodic re-sample while out of view).
++    pub wake: bool,
++    /// Its placement is held too, while it stands still (mode 3).
++    pub sleep: bool,
+ }
+ 
++impl Default for AnimLod {
++    fn default() -> AnimLod {
++        AnimLod { level: 0, owed: 0.0, frozen: false, unseen: 0.0, was_frozen: false, wake: false, sleep: false }
++    }
++}
++
+ /// An actor's locomotion state.
+ #[derive(Component)]
++#[require(AnimLod)]
+ pub struct Locomotion {
+     pub set: Arc<ClipSet>,
+     pub blend: Blend,
+@@ -904,6 +957,10 @@
+     pub finished_sampled_frames: u64,
+     /// The part of `tracks` sampled on dead actors.
+     pub dead_tracks: u64,
++    /// Actor frames whose pose sampling the animation LOD skipped (far, mode 1).
++    pub lod_skipped: u64,
++    /// Actor frames whose pose was frozen (out of view and far, mode 2).
++    pub lod_frozen: u64,
+     /// Frames in which a creature's blow showed on its head and neck only, over its run.
+     pub head_blow_frames: u64,
+     pub peak: usize,
+@@ -922,10 +979,118 @@
+     Option<&'static mut crate::creature_stance::CreatureStance>,
+     Option<&'static Name>,
+     Option<&'static crate::talk_clips::TalkClip>,
++    Option<&'static mut AnimLod>,
+ );
+ 
+ /// Actors posed in one task of [`drive`] on the compute pool.
+ const DRIVE_CHUNK: usize = 8;
++
++/// The animation LOD level for a distance, given the level now: up at [`LOD_NEAR`] and
++/// [`LOD_FAR`], down at [`LOD_HYSTERESIS`] of each.
++fn lod_level(d: f32, current: u8) -> u8 {
++    match current {
++        0 if d > LOD_NEAR => 1,
++        1 if d < LOD_NEAR * LOD_HYSTERESIS => 0,
++        1 if d > LOD_FAR => 2,
++        2 if d < LOD_FAR * LOD_HYSTERESIS => 1,
++        l => l.min(2),
++    }
++}
++
++/// Whether an active camera's view holds a sphere at `at`; true when there is no camera,
++/// or a camera's frustum is not set yet (nothing is known, so nothing is frozen).
++fn seen(cameras: &Query<(&Camera, &Frustum)>, at: Vec3) -> bool {
++    let mut any = false;
++    for (camera, frustum) in cameras.iter() {
++        if !camera.is_active {
++            continue;
++        }
++        any = true;
++        let unset = frustum.half_spaces[..4].iter().any(|h| h.normal().length_squared().partial_cmp(&0.25) != Some(std::cmp::Ordering::Greater));
++        if unset || frustum.intersects_sphere(&Sphere::new(at, LOD_VIEW_RADIUS), false) {
++            return true;
++        }
++    }
++    !any
++}
++
++/// Set each actor's animation LOD from how far the camera is and whether a camera can see
++/// it (`--anim-lod`; module docs). Runs before the actors are placed and posed.
++///
++/// Actors doing something the player can be shown or hear are never throttled: a death,
++/// a hit reaction, a fight's pose, furniture, a line, a turn a script asked for, a jump, a
++/// knockout, a script's idle. The player's own body is not here at all: `player_body`
++/// poses it, not [`drive`].
++#[allow(clippy::type_complexity)]
++pub fn assign_lod(
++    args: Option<Res<crate::Args>>,
++    time: Res<Time>,
++    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
++    cameras: Query<(&Camera, &Frustum)>,
++    mut actors: Query<(
++        &GlobalTransform,
++        &mut AnimLod,
++        Has<Dying>,
++        Has<Flinch>,
++        Has<crate::attack_anims::CombatPose>,
++        Has<crate::furniture::OnFurniture>,
++        Has<crate::talk_clips::TalkClip>,
++        Has<TurnTo>,
++        Has<crate::knockouts::KnockedOut>,
++        Option<&crate::idles::ActorIdle>,
++        Option<&Locomotion>,
++    )>,
++) {
++    let mode = args.as_ref().map_or(0, |a| a.anim_lod);
++    if mode == 0 || mode > 3 {
++        return;
++    }
++    let Ok(camera) = camera.single() else { return };
++    let eye = camera.translation();
++    let dt = time.delta_secs();
++    for (at, mut lod, dying, flinch, combat, seated, talking, turning, knocked, idle, lo) in &mut actors {
++        let scripted = idle.is_some_and(|i| {
++            i.0.cur.as_ref().is_some_and(|p| matches!(p.source, fnv_game::idles::IdleSource::Script | fnv_game::idles::IdleSource::Speaker | fnv_game::idles::IdleSource::Listener))
++        });
++        let air = lo.is_some_and(|lo| lo.in_air);
++        let important = dying || flinch || combat || seated || talking || turning || air || knocked || scripted;
++        // An actor that walks nowhere has a velocity of zero (`show_actor`); one that is
++        // still is the only kind that may freeze: its pose is the idle's, and waking it
++        // cannot show a stride's worth of animation at once.
++        let still = lo.is_none_or(|lo| lo.velocity[0].hypot(lo.velocity[1]) < fnv_actor::locomotion::STAND_SPEED);
++        let d = eye.distance(at.translation());
++        let level = if important { 0 } else { lod_level(d, lod.level) };
++        if level != lod.level {
++            lod.level = level;
++            // Sample on the first frame of the new level: the pose has waited long enough.
++            lod.owed = LOD_INTERVAL[usize::from(level)];
++        }
++        let frozen = if mode >= 2 && !important && still && d > LOD_NEAR && !seen(&cameras, at.translation()) {
++            lod.unseen += dt;
++            lod.unseen >= LOD_FREEZE_AFTER
++        } else {
++            lod.unseen = 0.0;
++            false
++        };
++        // Waking samples at once: the pose is the phase the clips have reached now.
++        if lod.frozen && !frozen {
++            lod.owed = LOD_INTERVAL[usize::from(level)];
++        }
++        lod.wake = false;
++        if frozen {
++            lod.owed += dt;
++            if lod.owed >= LOD_FREEZE_SAMPLE {
++                lod.owed = 0.0;
++                lod.wake = true;
++            }
++        }
++        lod.was_frozen = lod.frozen;
++        lod.frozen = frozen;
++        // Placement is held only for an actor that is not walking anywhere (mode 3): its
++        // held root then equals where the walker has it, so waking cannot make it jump.
++        lod.sleep = mode >= 3 && frozen && still;
++    }
++}
+ 
+ /// Choose, blend and pose every actor with a [`Locomotion`], with its weapon clips
+ /// (`weapons.rs`) and the idles it plays (`idles.rs`) layered on top.
+@@ -978,7 +1143,8 @@
+ /// `out` (written by the caller); `written` is [`BlendPlayer::written_since`] for a dead
+ /// one. Only the actor's own components are touched.
+ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32, scratch: &mut Vec<(usize, Transform)>, out: &mut Vec<(Entity, Transform)>, cost: &mut ActorAnimCost) {
+-    let (lo, player, weapon, dying, flinch, seated, idle, pose, creature, name, talk) = item;
++    let (lo, player, weapon, dying, flinch, seated, idle, pose, creature, name, talk, lod) = item;
++    let mut lod = lod.as_mut().and_then(|l| l.as_deref_mut());
+     let (flinch, seated, idle, name, talk) = (*flinch, *seated, *idle, *name, *talk);
+     // Set below for a standing actor's idle only.
+     player.over_movement = 0;
+@@ -1130,7 +1296,33 @@
+     let layers = player.layers.iter().flatten().count() as u64 + u64::from(under);
+     cost.layer_frames += layers;
+     cost.blend_frames += u64::from(layers > 1);
+-    cost.tracks += player.sample_into(scratch, out) as u64;
++    // Animation LOD (`assign_lod`): a far actor samples its pose on its level's interval,
++    // a frozen one not at all; the clips step every frame, so the pose only lags, and a
++    // wake samples the phase it reaches then.
++    let mut due = true;
++    if let Some(l) = lod.as_deref_mut() {
++        if l.frozen && !l.wake {
++            due = false;
++        } else if l.frozen {
++            // The periodic re-sample of a frozen pose (assign_lod): take it, then sleep on.
++            l.wake = false;
++        } else if l.level > 0 {
++            l.owed += dt;
++            let interval = LOD_INTERVAL[usize::from(l.level.min(2))];
++            if l.owed < interval {
++                due = false;
++            } else {
++                l.owed = 0.0;
++            }
++        }
++    }
++    if due {
++        cost.tracks += player.sample_into(scratch, out) as u64;
++    } else if lod.as_ref().is_some_and(|l| l.frozen) {
++        cost.lod_frozen += 1;
++    } else {
++        cost.lod_skipped += 1;
++    }
+     cost.actor_frames += 1;
+ }
+ 
+@@ -1150,6 +1342,8 @@
+         self.held_time += o.held_time;
+         self.finished_sampled_frames += o.finished_sampled_frames;
+         self.dead_tracks += o.dead_tracks;
++        self.lod_skipped += o.lod_skipped;
++        self.lod_frozen += o.lod_frozen;
+         self.head_blow_frames += o.head_blow_frames;
+     }
+ }
+diff --git a/engine/nvforever/src/main.rs b/engine/nvforever/src/main.rs
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@ -568,6 +568,12 @@
+     /// frozen bind pose (docs/spec-notes/actors.md §7).
+     #[arg(long, value_enum, default_value_t = actors::ActorPose::Idle)]
+     actor_pose: actors::ActorPose,
++    /// Test aid: animation level of detail (locomotion.rs). 0: every drawn actor's pose
++    /// sampled every frame, as before. 1: actors beyond the foot IK's reach (36 m) sample
++    /// every other frame, and beyond twice that every fourth. 2: also freeze the pose of
++    /// far actors no camera can see. 3: also hold their placement while they stand still.
++    #[arg(long, default_value_t = 0)]
++    anim_lod: u8,
+     /// Test aid with --actor-pose idle: hold every NPC at this clip time (seconds); with
+     /// --actor-walk-test, at this time of the walk script (run from its start, repeatable).
+     #[arg(long)]
+@@ -1636,6 +1642,7 @@
+     .init_resource::<world::LateMeshes>()
+     .add_systems(PreUpdate, (world::take_cell_work, world::respecialize_late_meshes).chain())
+     .add_systems(Last, world::report)
++    .add_systems(PreUpdate, locomotion::assign_lod)
+     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
+     // Clips that drive actors' part materials (the Securitron screens), once posed.
+     .add_systems(Update, actor_materials::pose.after(locomotion::drive))
+@@ -1959,6 +1966,10 @@
+                     c.tracks as f64 / c.actor_frames as f64
+                     );
+                     info!("actor turns: {} actor frames playing a turn-on-the-spot clip", c.turn_frames);
++                    info!(
++                        "actor animation LOD: {} actor frames sampled at a lower rate, {} frozen, of {}",
++                        c.lod_skipped, c.lod_frozen, c.actor_frames
++                    );
+                     info!("actor idle under movement: {} actor frames with the idle laid under another clip", c.under_frames);
+                     info!("actor moves without a clip: {} actor frames moving with no movement clip showing; {} actor frames of a creature's blow on its head and neck over its run", c.clipless_frames, c.head_blow_frames);
+                 }
+diff --git a/engine/nvforever/src/nav.rs b/engine/nvforever/src/nav.rs
+--- a/engine/nvforever/src/nav.rs
++++ b/engine/nvforever/src/nav.rs
+@@ -16,7 +16,7 @@
+ //! (`show_actor`) and the graph.
+ 
+ use crate::actors::ActorWorld;
+-use crate::locomotion::Locomotion;
++use crate::locomotion::{AnimLod, Locomotion};
+ use crate::world::{Streamer, WorldData, WorldRoot};
+ use bevy::prelude::*;
+ use fnv_nav::graph::{EdgeKind, NONE};
+@@ -268,7 +268,7 @@
+     root: Query<Entity, With<WorldRoot>>,
+     roots: Query<(Entity, &RefVisual, &ChildOf)>,
+     // An actor using furniture is placed by `furniture.rs`.
+-    mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<crate::furniture::OnFurniture>>,
++    mut actors: Query<(&mut Transform, Option<&mut Locomotion>, Option<&AnimLod>), Without<crate::furniture::OnFurniture>>,
+     mut travel: MessageWriter<nvf_play::Travel>,
+     mut doors: ResMut<nvf_play::doors::Doors>,
+     held: Option<Res<nvf_play::dialogue::WorldHeld>>,
+@@ -461,7 +461,7 @@
+     parts: &mut ActorParts,
+     models: &mut ModelCtx,
+     roots: &Query<(Entity, &RefVisual, &ChildOf)>,
+-    actors: &mut Query<(&mut Transform, Option<&mut Locomotion>), Without<crate::furniture::OnFurniture>>,
++    actors: &mut Query<(&mut Transform, Option<&mut Locomotion>, Option<&AnimLod>), Without<crate::furniture::OnFurniture>>,
+     who: Who,
+     (spawned, root): (&mut bool, &mut Option<Entity>),
+     (feet, heading): ([f32; 3], f32),
+@@ -529,17 +529,30 @@
+         }
+     }
+     let Some(e) = *root else { return Ok(()) };
+-    let Ok((mut t, lo)) = actors.get_mut(e) else { return Ok(()) };
++    let Ok((mut t, lo, lod)) = actors.get_mut(e) else { return Ok(()) };
+     let before = (t.translation, tr_heading(&t));
+-    t.translation = Vec3::from_array(feet);
+-    t.rotation = Quat::from_rotation_z(-heading);
++    // Animation LOD (mode 3): a far actor that no camera sees and that stands still keeps
++    // the placement it had, so its whole hierarchy stays out of transform propagation;
++    // the next frame it moves or is seen, it is put where the walker has it. A knockback
++    // or a physics shove moves `feet` without `moving`: the step test keeps such an actor
++    // from being held.
++    let at = Vec3::from_array(feet);
++    let rot = Quat::from_rotation_z(-heading);
++    let stepped = at.truncate().distance(before.0.truncate());
++    let hold = lod.is_some_and(|l| l.sleep) && !moving && !jumped && stepped < 0.5;
++    // Also a free rider on this rule: an unchanged placement is not rewritten, so a still
++    // actor's root does not mark its tree dirty every frame (reports/perf-hotpaths.md §9).
++    if !hold && (t.translation != at || t.rotation != rot) {
++        t.translation = at;
++        t.rotation = rot;
++    }
+     // Locomotion takes the velocity in the actor's axes and own scale (y forward)
+     // and the turn rate (positive = left, counter-clockwise; the compass heading
+     // turns the other way).
+     if let Some(mut lo) = lo {
+         let step = t.translation.truncate() - before.0.truncate();
+         let turned = (heading - before.1 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+-        if let Some((velocity, turn)) = step_motion(step, turned, heading, t.scale.x.max(1e-3), dt, moving, strafe, jumped || found_now) {
++        if let Some((velocity, turn)) = step_motion(step, turned, heading, t.scale.x.max(1e-3), dt, moving, strafe, jumped || found_now || lod.is_some_and(|l| l.was_frozen)) {
+             (lo.velocity, lo.turn) = (velocity, turn);
+         }
+         lo.in_air = air;
+diff --git a/engine/nvforever/src/residents.rs b/engine/nvforever/src/residents.rs
+--- a/engine/nvforever/src/residents.rs
++++ b/engine/nvforever/src/residents.rs
+@@ -3104,7 +3104,7 @@
+     mut models: ModelCtx,
+     root: Query<Entity, With<WorldRoot>>,
+     roots: Query<(Entity, &RefVisual, &ChildOf)>,
+-    mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<OnFurniture>>,
++    mut actors: Query<(&mut Transform, Option<&mut Locomotion>, Option<&crate::locomotion::AnimLod>), Without<OnFurniture>>,
+     mut doors: ResMut<nvf_play::doors::Doors>,
+     (script, mut sim, mut phys, mut blocks): PlayState,
+     (seated, hours, flinches, fighters, idle_holds, mut refusals, stances): Held,
+@@ -3333,7 +3333,7 @@
+                     // Up: the walk goes on from where the furniture left the actor, turned
+                     // as it left it (its back to the furniture): the walker's heading was
+                     // the one it sat down with, and the body snapped half about to it.
+-                    if let (Ok((t, _)), Some(a)) = (actors.get(e), core.ai.agents.get_mut(&r.actor)) {
++                    if let (Ok((t, _, _)), Some(a)) = (actors.get(e), core.ai.agents.get_mut(&r.actor)) {
+                         a.walker.feet = t.translation.to_array();
+                         a.walker.heading = nav::tr_heading(t);
+                         a.walker.tri = fnv_nav::graph::NONE;
+@@ -3493,7 +3493,7 @@
+         // Its first second drawn after a script made, enabled or moved it: the clips it
+         // walks or runs with (`FirstSteps`).
+         if let (Some(fs), true) = (r.first_steps.as_mut(), visible && r.spawned) {
+-            if let Some(lo) = r.root.and_then(|e| actors.get(e).ok()).and_then(|(_, lo)| lo) {
++            if let Some(lo) = r.root.and_then(|e| actors.get(e).ok()).and_then(|(_, lo, _)| lo) {
+                 use fnv_actor::locomotion::Move;
+                 let mv = lo.blend.cur.mv;
+                 if matches!(mv, Move::FastForward | Move::FastBackward | Move::FastLeft | Move::FastRight) {

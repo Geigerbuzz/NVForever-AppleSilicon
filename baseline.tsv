@@ -1,0 +1,11 @@
+label	best_ms	best_fps	median_ms	median_fps	variant
+goodsprings-day-msaa4	26.18	38	26.26	38	msaa4
+novac-day-msaa4	24.0	42	24.04	42	msaa4
+strip-day-msaa4	25.21	40	25.29	40	msaa4
+goodsprings-night-msaa4	26.05	38	26.07	38	msaa4
+goodsprings-day-msaa1	21.55	46	21.55	46	msaa1
+novac-day-msaa1	20.83	48	20.83	48	msaa1
+strip-day-msaa1	19.53	51	19.60	51	msaa1
+goodsprings-night-msaa1	21.44	47	21.62	46	msaa1
+goodsprings-day-base	24.63	41	24.67	41	base
+novac-day-base	21.43	47	21.46	47	base

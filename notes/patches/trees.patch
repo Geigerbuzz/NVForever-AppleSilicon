@@ -1,0 +1,405 @@
+--- a/engine/nvforever/src/fade.rs
++++ b/engine/nvforever/src/fade.rs
+@@ -86,6 +86,20 @@
+     }
+ }
+ 
++/// Draws a mesh only beyond `distance` (game units from the camera), dithering in over
++/// `fade` × `distance` past it: the exact complement of the pixels [`drawn_within`]`(Some(distance),
++/// fade)` leaves out at the same place, so two meshes standing at one point (a tree and its
++/// billboard, treelod.rs) crossfade as the camera moves with no popping and no pixel drawn
++/// twice.
++pub fn drawn_beyond(distance: f32, fade: f32) -> VisibilityRange {
++    let d = distance.max(1.0);
++    let f = fade.max(0.01);
++    // `end_margin` is [`drawn`]`(STEPS)`'s: past any view, so only the start's dither-in
++    // hides the mesh, and the CPU culls it while the camera is nearer than `d`
++    // (`VisibilityRange::is_visible_at_all`).
++    VisibilityRange { start_margin: d..d * (1.0 + f), end_margin: drawn(STEPS).end_margin, use_aabb: false }
++}
++
+ /// Whether a mesh's range is a fully drawn one ([`drawn`]`(STEPS)` or a
+ /// [`drawn_within`]), not a fade's step.
+ pub fn at_rest(r: &VisibilityRange) -> bool {
+@@ -114,7 +128,11 @@
+ /// so a cell loaded this frame has its range before it is first drawn; cells loaded
+ /// fully drawn come through here once too). A cell that has faded in fully drops its
+ /// fade; its meshes keep the fully drawn range (module docs).
+-pub fn fade_cells(mut commands: Commands, mut streamer: ResMut<Streamer>, children: Query<&Children>, meshes: Query<(), Fading>) {
++///
++/// A tree's billboard ([`crate::treelod::TreeLodBoard`]) is left out: it is the *other*
++/// half of its tree's crossfade, so `treelod::range_loaded_trees` gives it the
++/// complementary range of the step here instead of the step itself.
++pub fn fade_cells(mut commands: Commands, mut streamer: ResMut<Streamer>, children: Query<&Children>, meshes: Query<(), (Fading, Without<crate::treelod::TreeLodBoard>)>) {
+     let Streamer { fades, loaded, .. } = &mut *streamer;
+     fades.retain(|c, f| {
+         let Some(&cell) = loaded.get(c) else { return false };
+@@ -151,6 +169,33 @@
+         !((level >= 0 && level + threshold >= 16) || (level < 0 && 1 + level + threshold <= 0))
+     }
+ 
++    /// A far range is the near range's complement: what one leaves out the other draws,
++    /// pixel for pixel, wherever both are submitted (treelod.rs's trees and billboards).
++    #[test]
++    fn a_far_range_is_the_near_range_drawn_on_the_other_pixels() {
++        for d in [1.0, 3_000.0, 6_000.0, 60_000.0] {
++            let (near, far) = (drawn_within(Some(d), 0.1), drawn_beyond(d, 0.1));
++            assert!(!near.is_abrupt() && !far.is_abrupt());
++            for at in [0.0, d - 1.0, d, d * 1.05, d * 1.099, d * 1.101, d * 2.0, 1.0e6] {
++                let (n, f) = (near.is_visible_at_all(at), far.is_visible_at_all(at));
++                assert!(n || f, "d {d} at {at}: neither is drawn");
++                match (n, f) {
++                    (true, true) => {
++                        let (a, b) = (level(&near, at), level(&far, at));
++                        assert_eq!(a, b - 16, "d {d} at {at}");
++                        for t in 0..16 {
++                            assert_ne!(kept(a, t), kept(b, t), "d {d} at {at}: pixel {t}");
++                        }
++                    }
++                    // Only one is submitted, and it is drawn whole there.
++                    (true, false) => assert_eq!(level(&near, at), 0, "d {d} at {at}"),
++                    (false, true) => assert_eq!(level(&far, at), 0, "d {d} at {at}"),
++                    (false, false) => unreachable!(),
++                }
++            }
++        }
++    }
++
+     /// Every material that dithers by its range is given a cell's fade steps: the ground
+     /// with its layers folded in (terrain.rs `TerrainMaterial`) as much as the blended
+     /// layers and the objects (#2181 review: the folded ground appeared at once).
+--- a/engine/nvforever/src/treelod.rs
++++ b/engine/nvforever/src/treelod.rs
+@@ -14,6 +14,21 @@
+ //! shader (tree.wesl `TREE_BILLBOARD`), so the meshes never change. A loaded cell draws
+ //! its own trees; its billboards crossfade with it (fade.rs, the complementary pattern,
+ //! culled once the cell is fully drawn). Billboards cast and receive no shadows.
++//!
++//! Inside the loaded cells a tree was generated geometry at every distance until this
++//! (the objects draw-distance slider never touched trees): now it is generated geometry
++//! within [`TREE_LOD_FULL`] × the Tree distance row and its own billboard beyond, out to
++//! where its cell stops. Every TREE reference of a loaded cell gets one more child, its
++//! billboard ([`TreeLodBoard`], the TREE record's picture in `world.rs` `spawn_ref`);
++//! `range_loaded_trees` gives the generated parts `fade::drawn_within` that distance
++//! and the billboard `fade::drawn_beyond` it. The two ranges are exact complements, so a
++//! tree the camera crosses the distance of dithered-crossfades over a tenth of it, and
++//! while a cell fades in its billboard takes the complement of the fade's step, filling
++//! the holes the fade dithers into the tree. The generated parts of a tree past the
++//! distance are culled on the CPU by their range, so they leave the depth prepass, the
++//! main pass and the sun's cascades — where a generated tree is a thousand alpha-tested
++//! cards (`tree.rs`, speedtree.md §4) — for two triangles that cast and receive no
++//! shadow.
+ 
+ use crate::fade;
+ use crate::lod::{square_distance, LodState};
+@@ -21,7 +36,7 @@
+ use crate::world::{bevy_to_game, Streamer, WorldData, WorldRoot};
+ use bevy::asset::RenderAssetUsages;
+ use bevy::camera::primitives::Aabb;
+-use bevy::camera::visibility::NoAutoAabb;
++use bevy::camera::visibility::{NoAutoAabb, VisibilityRange};
+ use bevy::light::{NotShadowCaster, NotShadowReceiver};
+ use bevy::mesh::{Indices, PrimitiveTopology};
+ use bevy::prelude::*;
+@@ -83,6 +98,154 @@
+     }
+ }
+ 
++/// The tree LOD distance at the row's fullest: a loaded cell's tree is generated
++/// geometry within this and its billboard beyond (game units: about 86 m).
++///
++/// No record gives this: the game draws full SpeedTrees out to fTreeLoadDistance
++/// (25,000-40,000, world.md §2; speedtree.md "Distant trees") and this file's cards take
++/// over for the cells beyond the loaded ring. Where a *loaded* tree becomes its picture
++/// is NVForever's choice [engineering choice]: at 6,000 units a 175-unit tree (TREE BNAM)
++/// stands about 20 pixels tall at 1280×800 (`--fov 75`, the default), and its billboard —
++/// the record's own side view, turned towards the camera — reads as the tree at that size
++/// [hypothesis; the distance is what the Tree distance row is for, to compare in
++/// screenshots].
++pub const TREE_LOD_FULL: f32 = 6_000.0;
++
++/// The generated parts (bark and leaf cards) of a TREE reference whose tree has a
++/// billboard to stand in for it beyond the tree LOD distance (`world.rs` `spawn_ref`).
++/// Copy and Clone: `tree::spawn` clones the bundle it is given for every part.
++#[derive(Component, Clone, Copy)]
++pub struct TreeLodPart;
++
++/// A TREE reference's billboard, drawn only beyond the tree LOD distance (and, while its
++/// cell fades, on the pixels the fade leaves out of the tree): the TREE record's own
++/// picture, `textures\trees\billboards\<stem>.dds` at the record's BNAM size (world.md
++/// §2, speedtree.md §6), one upright quad at the reference's foot, turned towards the
++/// camera by `world::face_billboards`, lit like the ground under it.
++#[derive(Component)]
++pub struct TreeLodBoard;
++
++/// The loaded cells' tree LOD distance: `full` × `part` (game units). The full distance
++/// is `--tree-lod-distance`; the part is the settings page's Tree distance row, 100% by
++/// default. A distance of 0 draws every tree whole, as before.
++#[derive(Resource, Clone, Debug, PartialEq)]
++pub struct TreeLod {
++    pub full: f32,
++    pub part: f32,
++}
++
++impl Default for TreeLod {
++    fn default() -> TreeLod {
++        TreeLod { full: TREE_LOD_FULL, part: 1.0 }
++    }
++}
++
++impl TreeLod {
++    /// Where a tree changes from generated geometry to its billboard (game units).
++    pub fn distance(&self) -> f32 {
++        self.full.max(0.0) * self.part.clamp(0.0, 1.0)
++    }
++}
++
++/// The dither step of each loaded cell still fading in or out, by the cell's entity
++/// (fade.rs).
++fn fading_cells(streamer: &Streamer) -> HashMap<Entity, u8> {
++    streamer.fades.iter().filter_map(|(g, f)| Some((*streamer.loaded.get(g)?, fade::step(f.level)))).collect()
++}
++
++/// Give the loaded cells' trees their ranges (module notes): the generated parts while
++/// their cell fades and within the tree LOD distance, the billboard on the fade's other
++/// pixels and beyond the distance (0: the billboard is culled and every tree whole).
++///
++/// Both meshes stand at the same point, so `fade::drawn_beyond` is the exact complement
++/// of `fade::drawn_within`: crossing the distance, and a cell fading in, change a tree's
++/// picture with no pop and no pixel drawn twice (fade.rs tests).
++#[allow(clippy::type_complexity)]
++fn range_loaded_trees(
++    mut commands: Commands,
++    lod: Res<TreeLod>,
++    streamer: Option<Res<Streamer>>,
++    changed: Query<Entity, (With<TreeLodPart>, Or<(Added<TreeLodPart>, Changed<VisibilityRange>)>)>,
++    all: Query<Entity, With<TreeLodPart>>,
++    parts: Query<Option<&VisibilityRange>, (With<TreeLodPart>, Without<TreeLodBoard>)>,
++    boards: Query<(Entity, Option<&VisibilityRange>, &ChildOf), (With<TreeLodBoard>, Without<TreeLodPart>)>,
++) {
++    let d = lod.distance();
++    // The parts: their cell's fade owns them until it rests (`fade::at_rest`), then the
++    // distance.
++    let near = fade::drawn_within((d > 0.0).then_some(d), crate::draw_distance::FADE);
++    let todo: Vec<Entity> = if lod.is_changed() { all.iter().collect() } else { changed.iter().collect() };
++    for e in todo {
++        let Ok(range) = parts.get(e) else { continue };
++        let keep = match range {
++            Some(r) => *r == near || !fade::at_rest(r),
++            None => false,
++        };
++        if !keep {
++            commands.entity(e).insert(near.clone());
++        }
++    }
++    // The billboards: the complement of their cell's fade until it rests, then the
++    // distance.
++    let far = if d > 0.0 {
++        fade::drawn_beyond(d, crate::draw_distance::FADE)
++    } else {
++        // No distance: every tree is whole, so its billboard is culled entirely.
++        fade::complement(fade::STEPS)
++    };
++    let fading: HashMap<Entity, u8> = streamer.as_deref().map(fading_cells).unwrap_or_default();
++    for (e, range, parent) in &boards {
++        let want = match fading.get(&parent.parent()).copied().filter(|&k| k < fade::STEPS) {
++            // Normally the fade's step, whatever the cell fade is doing.
++            Some(k) if d > 0.0 => fade::complement(k),
++            _ => far.clone(),
++        };
++        if range != Some(&want) {
++            commands.entity(e).insert(want);
++        }
++    }
++}
++
++/// How many trees are billboards now, every two seconds and when the number changes: the
++/// line a bench reads back (with `shadow casters per cascade`, and the overlay's
++/// `speedtree` count beside it). The trees of a base without a billboard are drawn whole
++/// and are not among them (`world.rs` `spawn_ref`).
++fn report_tree_lod(
++    time: Res<Time>,
++    lod: Res<TreeLod>,
++    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
++    boards: Query<&GlobalTransform, With<TreeLodBoard>>,
++    mut since: Local<f32>,
++    mut said: Local<Option<(i64, usize, usize)>>,
++) {
++    *since += time.delta_secs();
++    if *since < 2.0 {
++        return;
++    }
++    *since = 0.0;
++    let d = lod.distance();
++    let total = boards.iter().count();
++    let far = match (d > 0.0, camera.iter().next()) {
++        (true, Some(cam)) => boards.iter().filter(|t| t.translation().distance(cam.translation()) >= d).count(),
++        _ => 0,
++    };
++    let line = ((d * 100.0).round() as i64, far, total);
++    if *said != Some(line) {
++        *said = Some(line);
++        info!("tree LOD: {far} of {total} SpeedTree refs drawn as billboards beyond {d:.0} units");
++    }
++}
++
++/// The loaded cells' tree LOD (module notes): the [`TreeLod`] resource and its systems.
++pub struct TreeLodPlugin(pub TreeLod);
++
++impl Plugin for TreeLodPlugin {
++    fn build(&self, app: &mut App) {
++        app.insert_resource(self.0.clone())
++            .add_systems(Update, (range_loaded_trees.after(fade::fade_cells), report_tree_lod));
++    }
++}
++
+ /// The cells within `dist` of `p` (closest point), nearest first.
+ pub fn cells_within(p: Vec2, dist: f32) -> Vec<Grid> {
+     if dist <= 0.0 {
+--- a/engine/nvforever/src/world.rs
++++ b/engine/nvforever/src/world.rs
+@@ -1209,7 +1209,15 @@
+         // billboard drops the reference's rotation: it has no facing of its own.
+         if let Some(v) = trees.visual(world, base.form_id, models) {
+             let rt = Mat4::from(to_cell * ref_affine(&p));
+-            stats.shapes += crate::tree::spawn(commands, cell_e, &v, rt, RefVisual(r));
++            // The billboard that stands in beyond the tree LOD distance (treelod.rs);
++            // without a billboard picture the tree is drawn whole at every distance, as
++            // before.
++            let board = spawn_lod_board(commands, cell_e, world, &p, r, origin, base.form_id, models);
++            stats.shapes += if board > 0 {
++                board + crate::tree::spawn(commands, cell_e, &v, rt, (RefVisual(r), crate::treelod::TreeLodPart))
++            } else {
++                crate::tree::spawn(commands, cell_e, &v, rt, RefVisual(r))
++            };
+             stats.refs_speedtree += 1;
+             return;
+         }
+@@ -1660,6 +1668,34 @@
+     })();
+     models.cache.set_billboard(tree, made.clone());
+     made
++}
++
++/// The billboard of tree reference `r` for the tree LOD (`crate::treelod`): the TREE
++/// record's own picture (world.md §2), one upright quad at the reference's foot, turned
++/// towards the camera by [`face_billboards`], drawn only beyond the tree LOD distance
++/// (and on the pixels a fading cell leaves out of the tree) and culled nearer. Lit like
++/// the ground under it, as the billboards of trees whose geometry is not generated.
++///
++/// Returns the entities it spawned (1), or 0 when the base has no billboard picture: its
++/// trees are then drawn whole at every distance, as before.
++#[allow(clippy::too_many_arguments)]
++fn spawn_lod_board(commands: &mut Commands, cell_e: Entity, world: &WorldData, p: &Placement, r: u32, origin: Vec3, base: u32, models: &mut ModelCtx) -> usize {
++    let Some((mesh, mat)) = billboard(world, base, models) else { return 0 };
++    let t = Transform::from_translation(Vec3::from_array(p.position) - origin).with_scale(Vec3::splat(p.scale));
++    commands.entity(cell_e).with_child((
++        Mesh3d(mesh),
++        MeshMaterial3d(mat),
++        t,
++        TreeBillboard,
++        crate::treelod::TreeLodBoard,
++        // The tree's generated parts cast no shadow beyond the distance either
++        // (`shadow_rate::far_trees_cast_no_shadow` is the near-camera rule); a card
++        // casting a shadow would be a square.
++        bevy::light::NotShadowCaster,
++        bevy::light::NotShadowReceiver,
++        RefVisual(r),
++    ));
++    1
+ }
+ 
+ /// The game's own marker for a model it could not load: a big red sign with an
+--- a/engine/nvforever/src/draw_distance.rs
++++ b/engine/nvforever/src/draw_distance.rs
+@@ -12,7 +12,8 @@
+ //!   held items); items are the references whose base is an item a player can take
+ //!   (weapons, armour, ammo, aid, books, notes, keys, mods, chips, caps, cards) and the
+ //!   items dropped in the game; objects are every other placed model of a loaded cell.
+-//!   Imposters, distant LOD, terrain, water and trees are not touched.
++//!   Imposters, distant LOD, terrain, water and the trees' billboards are not touched;
++//!   trees have their own Tree distance row, the distance of the tree LOD (`treelod.rs`).
+ //! - **Shadows**: `--shadow-distance` (the sun's shadow cascades end at the slider's part
+ //!   of it).
+ //! - **Grass**: `--grass-distance` and `--grass-fade-range` together.
+@@ -176,14 +177,15 @@
+ 
+ /// Give the meshes of placed references the range of their class's distance: new meshes
+ /// and those whose range changed (a fade ended) each frame, every one when a slider
+-/// moved (module notes).
++/// moved (module notes). The trees' billboards are left out: their range is the tree
++/// LOD's (`treelod.rs`).
+ #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+ pub(crate) fn apply_ranges(
+     mut commands: Commands,
+     distances: Res<DrawDistances>,
+     world: Option<Res<WorldData>>,
+-    changed: Query<Entity, (With<RefVisual>, With<MeshMaterial3d<NifMaterial>>, Or<(Added<RefVisual>, Changed<VisibilityRange>)>)>,
+-    all: Query<Entity, (With<RefVisual>, With<MeshMaterial3d<NifMaterial>>)>,
++    changed: Query<Entity, (With<RefVisual>, With<MeshMaterial3d<NifMaterial>>, Without<crate::treelod::TreeLodBoard>, Or<(Added<RefVisual>, Changed<VisibilityRange>)>)>,
++    all: Query<Entity, (With<RefVisual>, With<MeshMaterial3d<NifMaterial>>, Without<crate::treelod::TreeLodBoard>)>,
+     mut meshes: Query<(&RefVisual, &mut MeshMaterial3d<NifMaterial>, Option<&VisibilityRange>, Option<&DrawClass>)>,
+     parents: Query<&ChildOf>,
+     marks: Query<(Has<CellEntity>, Has<ActorRig>, Has<DroppedRoot>)>,
+@@ -277,6 +279,13 @@
+     g.fade_range = range * v;
+ }
+ 
++/// Trees of the loaded cells are drawn whole out to `v` of `--tree-lod-distance` from now
++/// and as their billboards beyond it (`treelod.rs` gives their parts and billboards the
++/// ranges).
++pub fn set_trees(world: &mut World, v: f32) {
++    world.resource_mut::<crate::treelod::TreeLod>().part = v;
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+--- a/engine/nvforever/src/settings.rs
++++ b/engine/nvforever/src/settings.rs
+@@ -25,6 +25,7 @@
+ use crate::perf_overlay::{FpsCounter, Low};
+ use crate::player_body::PlayerBody;
+ use crate::sky::SkyState;
++use crate::treelod::TreeLod;
+ use crate::upscaler::{DlssModel, UpscaleQuality, Upscaler, UpscalerChoice};
+ use crate::window_mode;
+ use crate::world::Streamer;
+@@ -772,6 +773,13 @@
+             "Grass distance",
+             "How far from you grass is drawn, as a part of the farthest grass distance and its fade range.",
+             slider(|w| w.resource::<DrawDistances>().grass, draw_distance::set_grass),
++        ),
++        Setting::slider(
++            "tree-distance",
++            GROUP_PICTURE,
++            "Tree distance",
++            "How far from you trees of the loaded cells are drawn as trees; farther ones are their flat pictures, which look the same at that distance and cost much less.",
++            slider(|w| w.resource::<TreeLod>().part, draw_distance::set_trees),
+         ),
+     ];
+     for s in sliders {
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@ -295,6 +295,11 @@
+     /// Distant trees drawn as billboards out to this distance (fTreeLoadDistance); 0: none.
+     #[arg(long, default_value_t = 40_000.0)]
+     tree_distance: f32,
++    /// Trees of the loaded cells are drawn whole within this distance (game units) and as
++    /// their billboards beyond it; 0 draws them whole as far as their cells (treelod.rs;
++    /// the settings page's Tree distance row is a part of it).
++    #[arg(long, default_value_t = treelod::TREE_LOD_FULL)]
++    tree_lod_distance: f32,
+     /// Do not draw distant LOD.
+     #[arg(long)]
+     no_lod: bool,
+@@ -1544,6 +1549,9 @@
+         generate: fnv_world::grass::GrassSettings { min_size: args.grass_min_size, density_scale: args.grass_density.max(0.0), ..Default::default() },
+     }))
+     .add_plugins(draw_distance::DrawDistancePlugin(draw_distance::DrawDistances::new(&args)))
++    // Trees of the loaded cells: generated geometry within a distance, their billboard
++    // beyond it (treelod.rs).
++    .add_plugins(treelod::TreeLodPlugin(treelod::TreeLod { full: args.tree_lod_distance.max(0.0), part: 1.0 }))
+     // Small objects far away cast no sun shadows (shadow_thin.rs).
+     .add_plugins(shadow_thin::ShadowThinPlugin(args.shadow_thin))
+     .add_plugins(shadow_rate::ShadowRatePlugin { performance: performance_shadows })

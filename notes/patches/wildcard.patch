@@ -1,0 +1,75 @@
+# Wildcard levers: two independent changes (reports/exp-wildcard.md).
+#
+#   1. engine/Cargo.toml: lto = "fat" + codegen-units = 1 in [profile.release], pinned back
+#      off in [profile.release-quick] so `cargo quick` keeps its fast rebuilds.
+#      No lockfile change. Build:  cd engine && CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release -p nvforever
+#      CI: prefix release test/clippy steps with
+#      CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 (~minutes saved).
+#
+#   2. mimalloc as nvforever's global allocator (engine/Cargo.toml workspace dependency,
+#      nvforever/Cargo.toml, nvforever/src/main.rs). MIT, allowed by deny.toml.
+#      Regenerate and commit engine/Cargo.lock: release.yml builds with --locked.
+#
+# Checked with `git apply --check` against 4a58f91; apply with `git apply` from the repo root.
+--- a/engine/Cargo.toml
++++ b/engine/Cargo.toml
+@@ -43,12 +43,22 @@
+ clap = { version = "4", features = ["derive", "env"] }
+ # BC1 encode/decode on the CPU (generated LOD, docs/design/generated-lod.md); MIT.
+ texpresso = { version = "2.0.2", default-features = false }
++# The game's allocator, set in nvforever/src/main.rs: Apple's tiny-block paths were 7.9 % of
++# the busy CPU in the Goodsprings profile (reports/exp-wildcard.md). MIT; the default
++# features are none, and `secure` must stay off (it is the slow variant).
++mimalloc = "0.1.52"
+ 
+ # Bevy is slow unoptimised; optimise dependencies even in dev builds.
+ [profile.release]
+ # File and line numbers in backtraces, for the crash reports (engine/nvforever/src/crash.rs):
+ # line tables only, no variable info, so the optimised code is unchanged.
+ debug = "line-tables-only"
++# Whole-program LTO and one codegen unit (reports/exp-wildcard.md): the CPU side of the render
++# plumbing is 90 % of the frame and it is cross-crate — wgpu-core's bind-group bookkeeping
++# called from bevy_pbr's prepare loop, the encoder finish path. Codegen only: no fast-math and
++# no reassociation, so the picture does not change. Costs minutes on a release link.
++lto = "fat"
++codegen-units = 1
+ 
+ # For iterating and smoke runs (#1956): release with incremental compilation, in its own
+ # folder (target/release-quick), so it never invalidates target/release. `cargo quick` (../.cargo/
+@@ -60,6 +70,10 @@
+ [profile.release-quick]
+ inherits = "release"
+ incremental = true
++# Not the release codegen: fat LTO here would put minutes back on every one-line rebuild,
++# which is the whole point of this profile (#1956, the numbers above).
++lto = false
++codegen-units = 16
+ 
+ [profile.dev]
+ opt-level = 1
+--- a/engine/nvforever/Cargo.toml
++++ b/engine/nvforever/Cargo.toml
+@@ -32,6 +32,7 @@
+ fnv-script.workspace = true
+ fnv-voice.workspace = true
+ clap.workspace = true
++mimalloc.workspace = true
+ serde_json = "1"
+ # Player reports (reports/, docs/design/player-reports.md): random install and session ids
+ # (MIT/Apache-2.0, the version Bevy already uses), the summary's gzip (MIT/Apache-2.0,
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@ -23,6 +23,13 @@
+     };
+ }
+ 
++/// The allocator (reports/exp-wildcard.md): mimalloc over the system's, whose tiny-block
++/// paths (`_xzm_xzone_malloc_tiny`, `_xzm_free_main`) were 7.9 % of the busy CPU in the
++/// Goodsprings profile, most of it inside wgpu's per-frame bind-group churn. MIT
++/// (deny.toml allows it). A measurement: nothing in the game depends on the allocator.
++#[global_allocator]
++static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
++
+ mod activators;
+ mod fos_start;
+ mod reports;

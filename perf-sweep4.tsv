@@ -1,0 +1,4 @@
+label	best_ms	median_ms	cpu_ms_per_frame	valid
+96pl-goodsprings-day-msaa4	4.96	4.98	18.06	3
+96pl-novac-day-msaa4	5.66	5.74	19.89	3
+96pl-strip-day-msaa4	6.14	6.23	24.36	3

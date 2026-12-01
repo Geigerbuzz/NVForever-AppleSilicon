@@ -1,0 +1,270 @@
+diff --git a/engine/nvforever/src/frame_pace.rs b/engine/nvforever/src/frame_pace.rs
+index 0698aad..51789a4 100644
+--- a/engine/nvforever/src/frame_pace.rs
++++ b/engine/nvforever/src/frame_pace.rs
+@@ -43,13 +43,22 @@
+ //! `NVF_FG_LAG_FEEDBACK=0` turns it off, for comparisons.
+ //!
+ //! The present modes the window's surface supports are logged once, with the one vsync
+-//! takes there ([`log_present_modes`]).
++//! takes there ([`log_present_modes`]); on macOS, where a second surface cannot be made off
++//! the main thread, the mode the window's own surface was configured with is logged instead
++//! (`log_configured_present_mode`), which is what proves a measurement run is uncapped
++//! (`NVF_TEST_MEASURE=1`, [`measuring`]).
+ 
+ use bevy::prelude::*;
++use bevy::render::renderer::RenderDevice;
++#[cfg(not(target_vendor = "apple"))]
+ use bevy::render::renderer::{RenderAdapter, RenderInstance};
+ use bevy::render::view::ExtractedWindow;
++#[cfg(target_vendor = "apple")]
++use bevy::render::view::SurfaceData;
+ use bevy::render::{Render, RenderApp, RenderSystems};
+-use bevy::window::{Monitor, OnMonitor, PresentMode, PrimaryMonitor, PrimaryWindow, RawHandleWrapper, VideoModeSelection, WindowMode};
++use bevy::window::{Monitor, OnMonitor, PresentMode, PrimaryMonitor, PrimaryWindow, VideoModeSelection, WindowMode};
++#[cfg(not(target_vendor = "apple"))]
++use bevy::window::RawHandleWrapper;
+ use std::sync::atomic::{AtomicU64, Ordering};
+ use std::time::{Duration, Instant};
+ 
+@@ -125,7 +134,16 @@ pub struct Refresh {
+     pub vrr_cap: u32,
+ }
+ 
+-pub struct FramePacePlugin(pub FramePace);
++pub struct FramePacePlugin {
++    pub pace: FramePace,
++    /// A measurement run ([`measuring`] or `--log-frame-times`): display sync off and no cap,
++    /// whatever the settings say ([`apply_vsync`]).
++    pub measure: bool,
++}
++
++/// Whether this run is a measurement run ([`FramePacePlugin::measure`]), kept for the systems.
++#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct MeasureRun(pub bool);
+ 
+ /// `NVF_PACE_LOG=1`: every ten seconds one line with what the limiter costs in latency: the
+ /// mean time from the start of a frame of the main world (its input is read just before) to
+@@ -134,6 +152,19 @@ pub struct FramePacePlugin(pub FramePace);
+ /// A measuring aid.
+ static PACE_LOG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_PACE_LOG").is_ok_and(|v| v.trim() == "1"));
+ 
++/// `NVF_TEST_MEASURE=1`: a measurement run. Display sync is off and there is no frame-rate
++/// cap, whatever the INI or the settings page say, so a frame time is the frame's own work and
++/// not a wait for the display. The present mode the window's surface really got is logged once
++/// (`log_configured_present_mode`); `--log-frame-times` is such a run too
++/// ([`FramePacePlugin::measure`]). A test aid, not a setting: normal play never sets it.
++static MEASURE_ENV: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_TEST_MEASURE").is_ok_and(|v| v.trim() == "1"));
++
++/// Whether `NVF_TEST_MEASURE` asks for a measurement run; read before the app is built, so
++/// the window is created with the present mode such a run needs.
++pub fn measuring() -> bool {
++    *MEASURE_ENV
++}
++
+ /// CPU time recording FSR's ([`Recorded::Fsr`]) and frame generation's passes, and the frames
+ /// counted, since the last line (`NVF_PACE_LOG`).
+ static RECORDED: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+@@ -257,7 +288,8 @@ pub struct ApplyFramePace;
+ 
+ impl Plugin for FramePacePlugin {
+     fn build(&self, app: &mut App) {
+-        app.insert_resource(self.0)
++        app.insert_resource(self.pace)
++            .insert_resource(MeasureRun(self.measure))
+             .init_resource::<Refresh>()
+             .init_resource::<CapClock>()
+             .add_systems(Update, (apply_vsync, watch_refresh, tell_physics).chain().in_set(ApplyFramePace))
+@@ -266,6 +298,10 @@ impl Plugin for FramePacePlugin {
+             app.init_resource::<PaceLog>().add_systems(First, pace_log_frame_start.before(bevy::time::TimeSystems));
+         }
+         if let Some(render) = app.get_sub_app_mut(RenderApp) {
++            render.add_systems(Render, log_gpu_timestamps);
++            #[cfg(target_vendor = "apple")]
++            render.add_systems(Render, log_configured_present_mode.in_set(RenderSystems::PrepareViews).after(bevy::render::view::prepare_windows));
++            #[cfg(not(target_vendor = "apple"))]
+             render.add_systems(Render, log_present_modes.in_set(RenderSystems::PrepareViews).before(bevy::render::view::prepare_windows));
+         }
+     }
+@@ -307,18 +343,26 @@ fn tell_physics(pace: Res<FramePace>, refresh: Res<Refresh>, fg: Option<Res<crat
+     physics.set_if_neq(nvf_play::phys_rate::DisplayPace(hz));
+ }
+ 
+-/// The window's present mode as `sync` asks, when that changes. (DLSS Frame Generation needs
+-/// vsync off on Vulkan: its row's DLSS choice asks for Display sync Off rather than this
+-/// overriding it, `frame_gen::dlss_unavailable_reason`.)
+-fn apply_vsync(pace: Res<FramePace>, mut windows: Query<&mut Window, With<PrimaryWindow>>) {
+-    if !pace.is_changed() {
+-        return;
++/// The window's present mode as `sync` asks, when that changes, and off outright while this is
++/// a measurement run ([`MeasureRun`]). Every frame, not only when the resource changes: Bevy
++/// spawns the window entity at start-up and winit gives it its handle in `resumed`, so the
++/// order of the first run and the window is not something to depend on, and a stored INI
++/// applied at PostStartup must not put vsync back on a measuring run. The write is guarded by
++/// an inequality, so a frame where nothing changed costs one window query. (DLSS Frame
++/// Generation needs vsync off on Vulkan: its row's DLSS choice asks for Display sync Off
++/// rather than this overriding it, `frame_gen::dlss_unavailable_reason`.)
++fn apply_vsync(mut pace: ResMut<FramePace>, measure: Res<MeasureRun>, mut windows: Query<&mut Window, With<PrimaryWindow>>) {
++    if measure.0 && (pace.sync != DisplaySync::Off || pace.cap != 0) {
++        // The aid's state, not the settings': the measurement must not wait on the display.
++        pace.sync = DisplaySync::Off;
++        pace.cap = 0;
++        info!("frame pace: measurement run: display sync off and no frame-rate cap, whatever the settings say");
+     }
+     let mode = if pace.sync.vsync() { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+     for mut w in &mut windows {
+         if w.present_mode != mode {
+             w.present_mode = mode;
+-            info!("frame pace: vsync {}", if pace.sync.vsync() { "on" } else { "off" });
++            info!("frame pace: vsync {} (present mode asked: {mode:?})", if pace.sync.vsync() { "on" } else { "off" });
+         }
+     }
+ }
+@@ -474,6 +518,7 @@ pub(crate) fn cap_rate(world: &mut World) {
+ /// The present mode Bevy takes for vsync on a surface offering `modes`: FIFO relaxed when
+ /// there, else FIFO (bevy_render 0.20 `view::window::present_mode`, its AutoVsync
+ /// fallbacks) [documented: wgpu-types 30 `PresentMode::AutoVsync`].
++#[cfg(any(not(target_vendor = "apple"), test))]
+ fn vsync_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+     if modes.contains(&wgpu::PresentMode::FifoRelaxed) {
+         wgpu::PresentMode::FifoRelaxed
+@@ -484,14 +529,43 @@ fn vsync_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+ 
+ /// Metal's present modes are not read: on macOS a window's `NSView` may only be touched on
+ /// the main thread, and this system runs on the render thread, so making a second surface
+-/// here traps (`raw-window-metal`).
++/// here traps (`raw-window-metal`). The mode the window's own surface was configured with is
++/// logged instead ([`log_configured_present_mode`]).
+ #[cfg(target_vendor = "apple")]
+-fn log_present_modes(_windows: Query<(&ExtractedWindow, &RawHandleWrapper)>, _instance: Res<RenderInstance>, _adapter: Res<RenderAdapter>, mut done: Local<bool>) {
++fn log_configured_present_mode(windows: Query<(&ExtractedWindow, &SurfaceData)>, mut said: Local<Option<(PresentMode, wgpu::PresentMode)>>) {
++    for (w, data) in &windows {
++        let now = (w.present_mode, data.present_mode());
++        if *said == Some(now) {
++            continue;
++        }
++        *said = Some(now);
++        let (asked, got) = now;
++        // `wgpu-hal`'s Metal surface turns Immediate into `setDisplaySyncEnabled(false)`
++        // (vendor/wgpu-hal/src/metal/surface.rs), and Fifo into true: these are the two modes
++        // a Metal surface offers, so `got` is the whole truth about the present.
++        info!("frame pace: present mode {got:?} configured on the surface (asked {asked:?}); on Metal Immediate is displaySyncEnabled=false, so the frame does not wait for the display");
++    }
++}
++
++/// Log once the device's timestamp features. `gpu time` can only be measured when Bevy's
++/// command-encoder spans can take timestamps: the query set needs `TIMESTAMP_QUERY`, and every
++/// span needs `TIMESTAMP_QUERY_INSIDE_ENCODERS`
++/// (vendor/bevy_render/src/diagnostic/internal.rs, `write_timestamp`). Both are asks of the
++/// device: `WgpuSettingsPriority::Functionality` already requests every feature the adapter
++/// offers (vendor/bevy_render/src/renderer/mod.rs), so this line says whether Metal can do it
++/// at all — not whether the engine asked.
++fn log_gpu_timestamps(device: Res<RenderDevice>, mut done: Local<bool>) {
+     if *done {
+         return;
+     }
+     *done = true;
+-    info!("frame pace: present modes are not read on macOS (the window's NSView is the main thread's)");
++    let f = device.features();
++    info!(
++        "frame pace: GPU timestamps: TIMESTAMP_QUERY={}, TIMESTAMP_QUERY_INSIDE_ENCODERS={}, TIMESTAMP_QUERY_INSIDE_PASSES={}",
++        f.contains(wgpu::Features::TIMESTAMP_QUERY),
++        f.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
++        f.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES),
++    );
+ }
+ 
+ /// Log once the present modes the primary window's surface supports: a surface of its
+diff --git a/engine/nvforever/src/graphics.rs b/engine/nvforever/src/graphics.rs
+index 643fe47..55f0cd2 100644
+--- a/engine/nvforever/src/graphics.rs
++++ b/engine/nvforever/src/graphics.rs
+@@ -512,7 +512,16 @@ impl Plugin for GraphicsPlugin {
+                     passes.sort_by(|a, b| b.1.total_cmp(&a.1));
+                     let total: f64 = passes.iter().filter(|(n, _)| !n.contains('/')).map(|(_, t)| t).sum();
+                     let list: Vec<String> = passes.iter().filter(|(n, _)| !n.contains('/')).take(12).map(|(n, t)| format!("{n} {t:.2}")).collect();
+-                    info!("gpu time: {total:.2} ms in all top-level passes; {}", list.join(", "));
++                    if list.is_empty() {
++                        // No pass timestamps: say so. An empty `sum` of floats is -0.0, which
++                        // printed as "-0.00 ms" and was read as "the GPU is free" for months;
++                        // the device's timestamp features are logged once at start-up
++                        // (frame_pace `log_gpu_timestamps`), so the two lines together say
++                        // whether the engine cannot measure or this window had no samples.
++                        info!("gpu time: no pass timestamps in this window; the GPU half is unknown");
++                    } else {
++                        info!("gpu time: {total:.2} ms in all top-level passes; {}", list.join(", "));
++                    }
+                     // FSR's parts (fsr.rs sub-spans): AMD's upscaler and NVForever's passes.
+                     let fsr: Vec<String> = passes.iter().filter_map(|(n, t)| n.strip_prefix("nvf_fsr_3_1/").map(|part| format!("{part} {t:.3}"))).collect();
+                     if !fsr.is_empty() {
+diff --git a/engine/nvforever/src/main.rs b/engine/nvforever/src/main.rs
+index 865a7a5..73161aa 100644
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@ -1400,6 +1400,10 @@ fn main() -> AppExit {
+         }
+     };
+     let mut app = App::new();
++    // A measurement run: the frame-time aid, or NVF_TEST_MEASURE=1 (frame_pace::measuring).
++    // Display sync is off and the frame-rate cap zero for it, whatever the INI says, and the
++    // log names the present mode the surface really got (`frame_pace`).
++    let measure = args.log_frame_times.is_some() || frame_pace::measuring();
+     // A command for an entity that is gone is logged, not fatal (stray_commands.rs).
+     app.set_error_handler(stray_commands::handler);
+     // NVF_FIXED_FRAME_TIME_MS=<ms>: every frame moves the clocks on by that much, whatever the
+@@ -1426,6 +1430,13 @@ fn main() -> AppExit {
+             info!("test aid NVF_TEST_RUN_UNFOCUSED: the game keeps rendering while unfocused");
+         });
+     }
++    // NVF_TEST_MEASURE=1: a measurement run (frame_pace `measuring`): display sync off and no
++    // frame-rate cap, whatever the settings say. The present mode the window's surface really
++    // got is logged once it is configured (`frame_pace::log_configured_present_mode`), so the
++    // log proves the run was uncapped rather than asking the reader to trust the switch.
++    if frame_pace::measuring() {
++        app.add_systems(Startup, || info!("test aid NVF_TEST_MEASURE: display sync off, frame-rate cap off"));
++    }
+     // Asks for VK_AMD_anti_lag or VK_NV_low_latency2 when Bevy creates the device: before
+     // DefaultPlugins (anti_lag.rs, nv_low_latency.rs).
+     app.add_plugins(anti_lag::AntiLagInitPlugin);
+@@ -1505,8 +1516,9 @@ fn main() -> AppExit {
+                     position: args.window_at.map_or(WindowPosition::Automatic, WindowPosition::At),
+                     // Taking over a load: shown once its loading screen is up (handoff.rs).
+                     visible: args.handoff.is_none(),
+-                    // Measuring frame times: not held to the display's refresh.
+-                    present_mode: if args.log_frame_times.is_some() { bevy::window::PresentMode::AutoNoVsync } else { default() },
++                    // Measuring frame times: not held to the display's refresh
++                    // (`--log-frame-times` or NVF_TEST_MEASURE=1).
++                    present_mode: if measure { bevy::window::PresentMode::AutoNoVsync } else { default() },
+                     // `NVF_SWAPCHAIN_LATENCY=<n>`: frames the swapchain may queue (images: n + 1;
+                     // Bevy's 2 otherwise), for measuring frame generation's pacing.
+                     desired_maximum_frame_latency: std::env::var("NVF_SWAPCHAIN_LATENCY").ok().and_then(|v| v.trim().parse::<u32>().ok()).and_then(std::num::NonZeroU32::new),
+@@ -1523,7 +1535,10 @@ fn main() -> AppExit {
+     // frame split's start-time decision (perf_overlay/split.rs).
+     .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play.is_some().then(|| settings::given_switches(&args, &command_line()))))
+     // Vsync as Bevy's default, off while frame times are measured; no frame-rate cap.
+-    .add_plugins(frame_pace::FramePacePlugin(frame_pace::FramePace { sync: if args.log_frame_times.is_none() { frame_pace::DisplaySync::Vsync } else { frame_pace::DisplaySync::Off }, cap: 0 }))
++    .add_plugins(frame_pace::FramePacePlugin {
++        pace: frame_pace::FramePace { sync: if measure { frame_pace::DisplaySync::Off } else { frame_pace::DisplaySync::Vsync }, cap: 0 },
++        measure,
++    })
+     .add_plugins(anti_lag::AntiLagPlugin(args.latency_reduction))
+     // Defaults snapshots this command-line/default choice before apply_stored reads the INI.
+     .add_plugins(frame_gen::FrameGenPlugin(args.frame_generation.unwrap_or_default()))
+diff --git a/engine/vendor/bevy_render/src/view/window/mod.rs b/engine/vendor/bevy_render/src/view/window/mod.rs
+index 819f3af..27eb359 100644
+--- a/engine/vendor/bevy_render/src/view/window/mod.rs
++++ b/engine/vendor/bevy_render/src/view/window/mod.rs
+@@ -448,6 +448,13 @@ impl SurfaceData {
+         self.shared.outdated.load(core::sync::atomic::Ordering::Relaxed)
+     }
+ 
++    /// NVForever (2026-11-16): the present mode the surface is configured with — after
++    /// `present_mode`'s fallbacks — for proving what a measurement run really presents with
++    /// (`nvforever`'s `frame_pace::log_configured_present_mode`).
++    pub fn present_mode(&self) -> wgpu::PresentMode {
++        self.configuration.present_mode
++    }
++
+     /// NVForever (2026-11-13): whether [`create_surfaces`] would reconfigure the surface this
+     /// frame: `window`'s size or present mode changed, or the surface is marked outdated (also
+     /// by a [`HoldSurfaceReconfigure`] that held a change back).

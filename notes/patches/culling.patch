@@ -1,0 +1,312 @@
+# Culling / batching patch sketches for NVForever (Apple/Metal, Goodsprings 1280x800)
+#
+# NOT BUILT, NOT TESTED, NOT APPLIED. These are sketches for review: hunk line
+# numbers are approximate (from the tree at the time of writing) and the diffs are
+# meant to be re-cut against main before use. No tracked file was modified.
+#
+# Three changes, in the order of the report (exp-culling.md §2):
+#   A. terrain layer folding without bindless textures  (draws: 575 -> ~100)
+#   B. tree LOD inside the loaded cells: billboards beyond a distance (instances:
+#      ~3,460 -> ~3,460-near + ~75 cards)
+#   C. Bevy 0.20's own two-phase GPU occlusion culling on the main view (one component)
+
+
+# =============================================================================
+# A. terrain.rs: fold a quadrant's first layers even without bindless textures
+# =============================================================================
+#
+# Today `folds()` requires `material_uses_bindless_resources::<TerrainMaterial>()`.
+# On HEAD's Apple path that is false (13 texture slots x 512, then 13 x 64, over Metal's
+# 1024 `max_binding_array_sampler_elements_per_shader_stage`, terrain.rs:178-183), and
+# every layer keeps its blended draw — the overlay's "terrain layers 575" for a 25-cell
+# Goodsprings view, i.e. ~5.75 lit alpha-blended ground layers per quadrant.
+# NOTE: the working tree carries an uncommitted change that re-enables bindless on Apple
+# at limit(64) (reports/metal-audit.md R2), which makes `folds()` true again. Check the
+# startup line before using this patch: if it says "folded", use variant B2 instead
+# (below), which is about the layers past the 6th.
+#
+# The folded material already carries the non-bindless layout: TerrainLayers declares
+# diffuse0..5 / normal0..5 / burn as plain `#[texture(51..63)]` handles (terrain.rs:200-218),
+# and terrain.wesl / terrain_sampling.wesl have the non-bindless read path. The only
+# blocker is the texture budget: 13 extension textures + StandardMaterial's ~5 must fit
+# `max_sampled_textures_per_shader_stage`. macOS Metal reports 96
+# (vendor/wgpu-hal/src/metal/adapter.rs:847-853), so 20 is fine.
+
+--- a/engine/nvforever/src/terrain.rs
++++ b/engine/nvforever/src/terrain.rs
+@@
+ impl TerrainMaterials<'_> {
+     /// Whether quadrants fold their first layers into the base (module notes): the GPU
+     /// keeps materials' textures in bindless tables. Test aid `NVF_PLAY_TEST_TERRAIN_LAYERS=blended`:
+     /// every layer keeps its blended draw, for comparing the two.
+     pub fn folds(&self) -> bool {
+         static BLENDED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+         if *BLENDED.get_or_init(|| std::env::var("NVF_PLAY_TEST_TERRAIN_LAYERS").is_ok_and(|v| v == "blended")) {
+             return false;
+         }
+         static ONCE: std::sync::Once = std::sync::Once::new();
+-        let folds = self.device.as_ref().is_some_and(|d| bevy::render::material_bind_groups::material_uses_bindless_resources::<TerrainMaterial>(d));
+-        ONCE.call_once(|| info!("terrain: the first {} texture layers of a quadrant are {} (render device {})", folded_layers(self.settings.tile), if folds { "folded into its base's draw" } else { "blended over it, as every layer" }, if self.device.is_some() { "known" } else { "not known" }));
+-        folds
++        // Bindless is not required for the fold: the extension declares its 13 textures as
++        // plain slots too. It only needs them to fit beside StandardMaterial's
++        // ([`FOLD_TEXTURES`] with slack). Without either, every layer stays blended.
++        let folds = self.device.as_ref().is_some_and(|d| {
++            bevy::render::material_bind_groups::material_uses_bindless_resources::<TerrainMaterial>(d)
++                || d.limits().max_sampled_textures_per_shader_stage >= FOLD_TEXTURES
++        });
++        ONCE.call_once(|| {
++            info!(
++                "terrain: the first {} texture layers of a quadrant are {} (render device {}, {} sampled textures a stage at most)",
++                folded_layers(self.settings.tile),
++                if folds { "folded into its base's draw" } else { "blended over it, as every layer" },
++                if self.device.is_some() { "known" } else { "not known" },
++                self.device.as_ref().map_or(0, |d| d.limits().max_sampled_textures_per_shader_stage),
++            )
++        });
++        folds
+     }
+ }
++
++/// Sampled textures a stage needs to fold six layers without bindless: the six diffuse and
++/// six normal maps, the burn map, and StandardMaterial's own (base colour, metallic-
++/// roughness, normal, emissive, occlusion). `max_sampled_textures_per_shader_stage` is 96
++/// on macOS Metal (vendor/wgpu-hal/src/metal/adapter.rs), 16 at the WebGPU floor.
++const FOLD_TEXTURES: u32 = 20;
+
+# Follow-ups this patch wants (not included, so the diff stays readable):
+# - `--graphics-only terrain-fold` / a settings switch, so the two paths can be A/B'd in
+#   one run the way `--graphics-only terrain-height-blend` already does.
+# - With the fold on, `blended_from` is 6 and Goodsprings' 5th/6th layers still blend
+#   (terrain.rs:958-966): ~15 % of the painted triangles. Leave them.
+# - Batch-set cost: each distinct (base, 6 textures) combination becomes its own
+#   `TerrainMaterial` bind group. `cache.folded` is keyed by exactly that tuple
+#   (terrain.rs:560), so the count is the number of distinct combinations, not the
+#   number of quadrants. Measure with `profile batches:` (frame-rate-audit.md §2065).
+#
+# B2, if the startup line already says "folded" (bindless on at 64 in the working tree):
+# the draws left are the layers past `folded_layers()`. Two smaller sketches, not diffed:
+#   - `FOLDED_LAYERS: usize = 7` (terrain.rs:156) with `bindless(limit(60))` on Apple
+#     (17 textures x 60 = 1,020 <= Metal's 1,024 sampler-array budget), or
+#   - in `quadrant_mesh`'s `paints` closure (terrain.rs:682), drop a whole layer whose
+#     peak opacity in the quadrant is under a cutoff, not just its all-zero triangles:
+#         let peak = alpha.map_or(1.0, |a| a.iter().copied().fold(0.0f32, f32::max));
+#         if peak < LAYER_CUTOFF { return None; }   // before the triangles are built
+#     with `const LAYER_CUTOFF: f32 = 0.05;` — three lines, and the faintest blend band
+#     of a quadrant stops being a lit draw.
+
+
+# =============================================================================
+# B. treelod.rs: the loaded cells' SpeedTree trees become their billboards beyond a
+#    distance (the engine's own "aggressive instance culling / LOD", Sodium's chunk LOD)
+# =============================================================================
+#
+# 1,731 of the 1,948 refs drawn at Goodsprings are SpeedTree, each spawned as two mesh
+# entities (bark + leaf cards, tree.rs:555-582); they are ~3,462 of the 3,590 shape
+# entities and the only geometry the objects draw-distance slider never touches
+# (draw_distance.rs:15, 185-187). Their generated leaf meshes are thousands of cards per
+# tree (docs/spec-notes/speedtree.md:117-118). Beyond a distance the game itself would
+# still draw them, so this is an engineering choice: the billboard the TREE record
+# already ships (treelod.rs, `board`/`cards`) stands in, exactly as it does for cells
+# outside the loaded grid today.
+
+--- a/engine/nvforever/src/treelod.rs
++++ b/engine/nvforever/src/treelod.rs
+@@
+ use crate::tree::{BillboardMaterial, TreeBillboards};
+ use crate::world::{bevy_to_game, Streamer, WorldData, WorldRoot};
++use crate::shadow_rate::TreePart;
+ use bevy::asset::RenderAssetUsages;
+@@
+ /// Cells whose billboards are built per frame at most (nearest first).
+ const CELLS_PER_FRAME: usize = 24;
++
++/// A loaded cell draws its trees as generated geometry while its closest point is within
++/// this many game units of the camera, and as its billboards beyond it; once swapped it
++/// goes back inside [`LOADED_LOD_BACK`] (hysteresis, so a tree at the edge does not flick).
++/// 3,000 is `shadow_rate::TREE_SHADOW_NEAR`: in Performance shadows the far trees cast no
++/// shadow anyway, and in Quality the third cascade's texels are ~4 m, so the swap changes
++/// little there [engineering choice].
++pub const LOADED_LOD_NEAR: f32 = 3_000.0;
++pub const LOADED_LOD_BACK: f32 = 2_700.0;
++
++/// The loaded cells drawn as their billboards, and their tree parts hidden for it.
++#[derive(Resource, Default)]
++pub struct LoadedTreeLod {
++    swapped: HashMap<Grid, Vec<Entity>>,
++}
++
++/// Swap a loaded cell's trees for its billboards (module notes / [`LoadedTreeLod`]).
++#[allow(clippy::too_many_arguments)]
++fn swap_loaded_trees(
++    mut commands: Commands,
++    streamer: Res<Streamer>,
++    world: Res<WorldData>,
++    mut lod: ResMut<LodState>,
++    mut state: ResMut<LoadedTreeLod>,
++    root: Query<Entity, With<WorldRoot>>,
++    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
++    parts: Query<(Entity, &ChildOf), With<TreePart>>,
++    mut models: ModelCtx,
++    mut materials: ResMut<Assets<BillboardMaterial>>,
++) {
++    let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
++    let enabled = lod.enabled;
++    let trees = &mut lod.trees;
++    if !enabled || streamer.interior.is_some() {
++        // Back to geometry: every swapped cell's billboards go, its parts come back.
++        for (_, entities) in state.swapped.drain() {
++            for e in entities { commands.entity(e).despawn(); }
++        }
++        for (e, _) in &parts {
++            commands.entity(e).try_remove::<Visibility>();   // inherit again
++        }
++        return;
++    }
++    let g = bevy_to_game(cam.translation());
++    let mut swapped = std::mem::take(&mut state.swapped);
++    for (&grid, &cell_e) in &streamer.loaded {
++        // The interior placeholder is no cell.
++        if grid.0 == i32::MIN { continue; }
++        let was = swapped.contains_key(&grid);
++        let d = square_distance(g.truncate(), grid, 1);
++        let now = if was { d > LOADED_LOD_BACK } else { d > LOADED_LOD_NEAR };
++        match (was, now) {
++            (false, true) => {
++                // Billboard of the cell's trees, then hide the cell's generated parts.
++                let placed = trees.cells.entry(grid).or_insert_with(|| Arc::new(cell_trees(&world, grid))).clone();
++                let mut by_base: HashMap<u32, Vec<Placed>> = HashMap::new();
++                for t in placed.iter() { by_base.entry(t.base).or_default().push(*t); }
++                let origin = Vec3::new(grid.0 as f32 * CELL_SIZE, grid.1 as f32 * CELL_SIZE, 0.0);
++                let mut entities = Vec::new();
++                for (b, list) in by_base {
++                    let board = trees.bases.entry(b).or_insert_with(|| board(&world, b, &mut models, &mut materials)).clone();
++                    let Some((mat, size)) = board else { continue };
++                    let (mesh, aabb) = cards(&list, origin, size);
++                    let e = commands.spawn((
++                        Name::new(format!("Loaded tree billboards {},{}", grid.0, grid.1)),
++                        Mesh3d(models.meshes.add(mesh)),
++                        MeshMaterial3d(mat),
++                        Transform::from_translation(origin),
++                        aabb,
++                        NoAutoAabb,
++                        NotShadowCaster,
++                        NotShadowReceiver,
++                    )).id();
++                    commands.entity(root).add_child(e);
++                    entities.push(e);
++                }
++                for (e, parent) in &parts {
++                    if parent.parent() == cell_e { commands.entity(e).insert(Visibility::Hidden); }
++                }
++                swapped.insert(grid, entities);
++            }
++            (true, false) => {
++                for e in swapped.remove(&grid).unwrap_or_default() { commands.entity(e).despawn(); }
++                for (e, parent) in &parts {
++                    if parent.parent() == cell_e { commands.entity(e).try_remove::<Visibility>(); }
++                }
++            }
++            _ => {}
++        }
++    }
++    state.swapped = swapped;
++}
+
+*** wire-up, main.rs ***
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@
+     .add_systems(Update, (fly::fly.run_if(move || play.is_none()), sky::sky_keys.run_if(move || play.is_none()), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys).chain())
++    .add_systems(Update, treelod::swap_loaded_trees.after(treelod::update_distant_trees))
++    .init_resource::<treelod::LoadedTreeLod>()
+
+# Notes for whoever cuts this for real:
+# - `Visibility::Hidden` also takes the parts out of the sun's cascades, which is the
+#   point (the far cascades' casters are mostly trees). Hiding by `Visibility` rather
+#   than `NotShadowCaster` keeps the two concerns separate.
+# - Run it on the camera's cell change or once a second with hysteresis, not every frame:
+#   the part queries are O(3,460). Add a `Local<f32>` timer.
+# - A cell swapped while it is still spawning gets parts after the swap; re-run the hide
+#   pass for `state.swapped` cells whose `Children` changed (`Changed<Children>` on the
+#   cell entity), or only allow cells `streamer.loaded` already had for a frame.
+# - No crossfade: the swap pops. To dither, give the parts `fade::drawn_within(Some(D), 0.05)`
+#   and accept one `VisibilityRange` per mesh (the cell fade system owns that component,
+#   fade.rs:117-130, so it would have to learn the distance band).
+# - Cheaper alternative that keeps the silhouette: build a second leaf mesh per TREE base
+#   with every other card dropped and swap the `Mesh3d` handle beyond D (one draw either
+#   way, ~35 fewer pexels of silhouette). More code, no billboard popping.
+
+
+# =============================================================================
+# C. main.rs: Bevy 0.20's two-phase GPU occlusion culling on the main view
+# =============================================================================
+#
+# Bevy 0.20.1 ships GPU occlusion culling (vendored bevy_render/src/occlusion_culling/
+# mod.rs:44-84, plugin already added by RenderPlugin, bevy_render/src/lib.rs:417). It
+# needs a DepthPrepass (the main camera always has one, main.rs:2169), GPU preprocessing
+# with culling, storage textures >= 12 and storage buffers >= 10 (bevy_render
+# batching/gpu_preprocessing.rs:1571-1579). macOS Metal reports 32 storage textures and
+# 29 storage buffers (vendor/wgpu-hal/src/metal/adapter.rs:847-853, 1384-1391) and
+# IMMEDIATES + INDIRECT_FIRST_INSTANCE, so it can run here. Whether it pays at
+# 1280x800 has to be measured: it adds a depth pyramid and an early/late prepass split
+# for every view that has it (shadow views get one too, bevy_pbr/render/light.rs:2066).
+
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@
+     /// Do not draw models whose path contains any of these texts (diagnostics).
+     #[arg(long, value_delimiter = ',')]
+     hide: Vec<String>,
++    /// Bevy's two-phase GPU occlusion culling on the main view: meshes wholly behind other
++    /// opaque geometry are not transformed at all (test aid; measure with
++    /// --log-frame-times before it becomes a setting).
++    #[arg(long)]
++    occlusion_culling: bool,
+@@
+ struct StartPose {
+     position: Vec3,
+     heading: f32,
+     pitch: f32,
+     /// The game's field-of-view setting in degrees (see `vertical_fov`).
+     fov: f32,
+     overlay: bool,
+     /// The camera is the player (`--play`).
+     play: bool,
+     /// Anti-aliasing samples of the main view (`--msaa`).
+     msaa: Msaa,
++    /// GPU occlusion culling on the main view (`--occlusion-culling`).
++    occlusion_culling: bool,
+ }
+@@
+     .insert_resource(StartPose {
+         position: start,
+         heading: args.heading,
+         pitch: args.pitch,
+         fov: args.fov,
+         overlay: !args.no_overlay,
+         play: play.is_some(),
+         msaa,
++        occlusion_culling: args.occlusion_culling,
+     })
+@@
+ fn setup(mut commands: Commands, start: Res<StartPose>) {
+     let pos = game_to_bevy().transform_point(start.position);
+     let (yaw, pitch) = (-start.heading.to_radians(), start.pitch.to_radians());
+     let cam = commands.spawn((
+         Camera3d::default(),
+@@
+         // Water reads the depth of what lies behind it (water.rs).
+         bevy::core_pipeline::prepass::DepthPrepass,
+         // The world, the water (which the reflection camera leaves out), the player's
+         // first-person arms and seen body, and the impact decals (which need this
+         // camera's prepass).
+         bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER]),
+     )).id();
++    if start.occlusion_culling {
++        // Bevy's two-phase occlusion culling (bevy_render::occlusion_culling): the early
++        // prepass draws what was visible last frame, the depth pyramid proves what this
++        // frame can skip, the late prepass draws the rest.
++        commands.entity(cam).insert(bevy::render::occlusion_culling::OcclusionCulling);
++    }
+```

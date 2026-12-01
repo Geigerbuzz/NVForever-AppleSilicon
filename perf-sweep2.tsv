@@ -1,0 +1,11 @@
+label	best_ms	best_fps	median_ms	median_fps	load
+goodsprings-day-msaa4	4.95	202	4.96	202	mods+msaa4
+novac-day-msaa4	5.59	179	5.60	179	mods+msaa4
+strip-day-msaa4	6.43	156	6.50	154	mods+msaa4
+goodsprings-night-msaa4	4.88	205	4.97	201	mods+msaa4
+goodsprings-day-msaa1	4.53	221	6.48	154	mods+msaa1
+novac-day-msaa1	5.12	195	5.15	194	mods+msaa1
+strip-day-msaa1	5.97	168	6.83	146	mods+msaa1
+goodsprings-night-msaa1	4.48	223	4.49	223	mods+msaa1
+goodsprings-day-base	4.63	216	4.66	215	base
+novac-day-base	5.17	193	5.25	190	base

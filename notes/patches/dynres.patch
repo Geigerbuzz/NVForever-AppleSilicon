@@ -1,0 +1,605 @@
+diff --git a/engine/nvforever/src/dyn_res.rs b/engine/nvforever/src/dyn_res.rs
+new file mode 100644
+index 0000000..e229379
+--- /dev/null
++++ b/engine/nvforever/src/dyn_res.rs
+@@ -0,0 +1,338 @@
++//! Dynamic resolution: the world drawn smaller than the window and scaled back up, as much
++//! as holding a frame time takes. Off unless `--dyn-res` asks for it or the settings page's
++//! Dynamic resolution row is on.
++//!
++//! The scene is drawn into the top-left of Bevy's HDR main texture: the camera carries
++//! `MainPassResolutionOverride(render_size)` (bevy_camera; the same component FSR and DLSS
++//! use, `upscaler/prep.rs`), which Bevy's 3D nodes turn into the viewport of the opaque,
++//! transmissive and transparent passes and of the depth prepass, and which the shaders of the
++//! world read through `View::main_pass_viewport` (`nif_material.wesl`, `water.wesl`; every
++//! bevy_pbr shader too). The rest of the texture is this module's one pass's business
++//! (`dyn_pass`): a fullscreen triangle sampling the render rectangle with a linear filter
++//! into the picture at the window's size — FSR's spatial fallback exactly
++//! (`upscaler::prep::Pipelines::fallback`, `fsr_fallback.wgsl`), the branch `fsr_pass` takes
++//! when it has no motion vectors. After it the frame is a full-size HDR picture, so bloom,
++//! tonemapping, the image space, eye adaptation and the interface all run at the window's
++//! size, unscaled: the interface is never drawn smaller, so its text stays sharp.
++//!
++//! What is shared with the temporal upscalers, all of it through `upscaler::prep` (which
++//! prepares any `UpscaleSettings`, and is not FSR's): the prepared view and its resolution
++//! uniform, the ambient occlusion before the scale-up (`ao_before_fsr`), the depth prepass
++//! drawn at the render size and expanded for the passes after it, the
++//! `MainPassResolutionOverride` itself, the mip bias, and the cut/size transition rules. The
++//! scaler is a third `UpscaleSettings` case and adds no pipeline and no texture of its own.
++//!
++//! The governor (`govern`) measures the frame, not the GPU: Metal's timestamp queries return
++//! nothing on this build (`--log-frame-times` prints `-0.00 ms`), so the frame time is the
++//! same `Time<Real>` delta the frame-time aid prints, over half-second windows, with a dead
++//! band and a settle after each change. It steps down 5 % at a time (two steps when the frame
++//! is far over) and steps back up when it is comfortably under, and it stops at 0.5 and at
++//! native. The scale is only meaningful while the frame is not held by the display: with
++//! vsync the frame time is the display's, not the engine's, so the governor says so once and
++//! does nothing (`--log-frame-times` runs without it; so does variable refresh).
++//!
++//! Not covered, on purpose: the shadow maps (their views carry no override), the other
++//! cameras (the water's mirror, the scope's lens, the Pip-Boy and the other screen views, the
++//! frame generation's), and every run that saves a picture (a screenshot or the lab's frame
++//! document is of the native picture, for the checks that compare it).
++
++use bevy::core_pipeline::prepass::ViewPrepassTextures;
++use bevy::core_pipeline::{Core3d, Core3dSystems};
++use bevy::prelude::*;
++use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
++use bevy::render::view::ViewTarget;
++use bevy::render::{Render, RenderApp};
++
++use crate::fly::FlyCam;
++use crate::frame_pace::{DisplaySync, FramePace};
++use crate::upscaler::prep::{Policy, PreparedUpscale, UpscaleRenderer, UpscaleSettings};
++
++/// The scales the governor steps through, coarsest first. Native (1.0) is the last: there the
++/// override and this module's pass are taken away and the camera draws as it did.
++pub const LADDER: [f32; 11] = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0];
++
++/// The frame time `--dyn-res` holds without a value: 120 Hz, the panel's own grid.
++pub const TARGET_MS: f32 = 8.33;
++
++/// One window: how long since the scale last moved, and the frames timed in it.
++const WINDOW: f32 = 0.5;
++/// A change's own cost (textures made, the pass's first bind group) is not the picture's:
++/// this long after one, the frames are left out of the mean.
++const SETTLE: f32 = 0.2;
++/// The dead band around the target: inside it the scale holds, so a frame time that wobbles
++/// by a few percent does not make the picture's resolution wobble with it.
++const OVER: f32 = 1.05;
++const UNDER: f32 = 0.92;
++/// A frame this far over the target (a place that costs half again as much) takes two steps
++/// down in one window, so a scene change settles in a window or two, not ten.
++const FAR_OVER: f32 = 2.0;
++
++/// Dynamic resolution on a camera: the scale its world is drawn at (1.0 is native, and the
++/// component is taken away then). In the main world, read by `upscaler::prep::extract`;
++/// written by the governor, never by the renderer.
++#[derive(Component, Clone, Copy, Debug, PartialEq)]
++pub struct DynamicResolution {
++    pub scale: f32,
++}
++
++/// The scaler's request and the scale it chose, in the main world: `--dyn-res`, the settings
++/// page's row, and what `govern` steps.
++#[derive(Resource, Clone, Copy, Debug)]
++pub struct DynamicRes {
++    /// On at all (the row and the switch; a pictured run says no).
++    pub enabled: bool,
++    /// The frame time to hold, milliseconds.
++    pub target_millis: f32,
++    /// A scale from `--dyn-res-hold`: the governor leaves it alone, for measuring one scale.
++    pub hold: Option<f32>,
++    /// The scale the governor chose, 0.5 to 1.0.
++    pub scale: f32,
++}
++
++impl DynamicRes {
++    /// This run's request: off without `--dyn-res`, and off in the runs that save a picture
++    /// (the screenshot and frame-document checks compare the native picture).
++    /// `NVF_DYN_RES_PICTURES=1` lets a pictured run use it anyway, to look at a picture of it
++    /// against the native one.
++    pub fn from_args(args: &crate::Args) -> Self {
++        let pictures = std::env::var("NVF_DYN_RES_PICTURES").is_ok_and(|v| v.trim() == "1");
++        let pictured =
++            !pictures && (args.screenshot.is_some() || args.frame_json.is_some() || args.timelapse.is_some());
++        let hold = args.dyn_res_hold.map(|scale| scale.clamp(LADDER[0], 1.0));
++        Self {
++            enabled: args.dyn_res.is_some() && !pictured,
++            target_millis: args.dyn_res.unwrap_or(TARGET_MS).clamp(2.0, 100.0),
++            hold,
++            scale: hold.unwrap_or(1.0),
++        }
++    }
++}
++
++pub struct DynResPlugin(pub DynamicRes);
++
++impl Plugin for DynResPlugin {
++    fn build(&self, app: &mut App) {
++        app.insert_resource(self.0).add_systems(Update, (govern, attach).chain());
++        let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
++        render.add_systems(
++            Core3d,
++            dyn_pass
++                .in_set(Core3dSystems::EarlyPostProcess)
++                // The occlusion is drawn over the render rectangle before this, and the
++                // scaled picture before everything that expects the window's size.
++                .after(crate::ssao::ao_before_fsr)
++                .before(bevy::post_process::bloom::bloom)
++                .before(crate::post::bright_pass_hdr)
++                .before(crate::fsr::fsr_pass),
++        );
++    }
++}
++
++/// The scene's size for a window of `output` at `scale`: even numbers (a linear filter's half
++/// texel lands on a whole one), and below 1.0 always smaller than `output`, which
++/// `MainPassResolutionOverride` requires.
++pub(crate) fn render_size(output: UVec2, scale: f32) -> UVec2 {
++    if scale >= 1.0 {
++        return output;
++    }
++    let scaled = (output.as_vec2() * scale.clamp(0.25, 1.0)).round().as_uvec2();
++    let limit = output.saturating_sub(UVec2::ONE);
++    UVec2::new(scaled.x.min(limit.x) & !1, scaled.y.min(limit.y) & !1).max(UVec2::splat(2))
++}
++
++/// The policy the governor asks `upscaler::prep` for: the render size of `scale`, no jitter
++/// (nothing here accumulates several frames, and an unresolved offset only softens the
++/// picture) and the mip bias a smaller picture needs so its textures do not alias.
++pub(crate) fn policy(scale: f32, output: UVec2) -> Option<Policy> {
++    if scale >= 1.0 {
++        return None;
++    }
++    let render_size = render_size(output, scale);
++    (render_size != output && render_size.min_element() >= 64).then_some(Policy {
++        render_size,
++        jitter_phases: 1,
++        mip_bias: (render_size.x as f32 / output.x.max(1) as f32).log2(),
++    })
++}
++
++/// The ladder index nearest `scale`.
++fn nearest(scale: f32) -> usize {
++    let mut best = 0;
++    for (index, step) in LADDER.iter().enumerate() {
++        if (*step - scale).abs() < (LADDER[best] - scale).abs() {
++            best = index;
++        }
++    }
++    best
++}
++
++/// The ladder index the next window takes, from this window's mean frame time (`None`: hold
++/// it). One step up or down, two down when the frame is far over, nothing at either end.
++pub(crate) fn step(index: usize, mean_ms: f32, target_ms: f32) -> Option<usize> {
++    let next = if mean_ms > target_ms * OVER {
++        index.saturating_sub(if mean_ms > target_ms * FAR_OVER { 2 } else { 1 })
++    } else if mean_ms < target_ms * UNDER {
++        (index + 1).min(LADDER.len() - 1)
++    } else {
++        index
++    };
++    (next != index).then_some(next)
++}
++
++/// The governor: half-second windows of the frame time, a step down when over the target and
++/// up when under, held in between.
++fn govern(
++    time: Res<Time<Real>>,
++    pace: Res<FramePace>,
++    mut res: ResMut<DynamicRes>,
++    play_state: Option<Res<State<nvf_play::PlayState>>>,
++    mut window: Local<(f32, f32, u32)>,
++    mut said: Local<u8>,
++) {
++    // Nothing is chosen while the display hands the frame its time: with vsync every frame
++    // lasts the refresh interval whatever the engine did, and the scaler would fall to its
++    // floor and stay there. Said once.
++    if pace.sync == DisplaySync::Vsync {
++        if *said & 1 == 0 {
++            *said |= 1;
++            warn!("dynamic resolution: vsync hands every frame the display's time; it needs vsync off or variable refresh to see the frame's own, and holds its scale until then");
++        }
++        *window = (0.0, 0.0, 0);
++        return;
++    }
++    // Nor while the world is not what is drawn: a menu, a conversation or a loading screen
++    // is the interface's frame, and holding a scale to it would take the world away when the
++    // player comes back to it.
++    let playing = play_state.as_ref().is_none_or(|state| *state.get() == nvf_play::PlayState::Playing);
++    if !res.enabled || res.hold.is_some() || !playing {
++        *window = (0.0, 0.0, 0);
++        return;
++    }
++    let dt = time.delta_secs();
++    window.0 += dt;
++    if window.0 > SETTLE {
++        window.1 += dt;
++        window.2 += 1;
++    }
++    if window.0 < WINDOW || window.2 == 0 {
++        return;
++    }
++    let mean_ms = window.1 * 1e3 / window.2 as f32;
++    *window = (0.0, 0.0, 0);
++    let index = nearest(res.scale);
++    match step(index, mean_ms, res.target_millis) {
++        Some(next) => {
++            res.scale = LADDER[next];
++            info!("dyn res: {:.2}, {mean_ms:.2} ms mean against a {:.2} ms target", res.scale, res.target_millis);
++        }
++        // At the floor and still over: the rest of this frame is not the picture's size.
++        None if index == 0 && mean_ms > res.target_millis * OVER && *said & 2 == 0 => {
++            *said |= 2;
++            warn!("dyn res: at 0.50, {mean_ms:.2} ms against a {:.2} ms target: the rest of this frame costs the same at every resolution (CPU work per view and per pass), so it has to come from elsewhere", res.target_millis);
++        }
++        None => {}
++    }
++}
++
++/// Put the governor's scale on the game's cameras, or take it away at native.
++fn attach(
++    mut commands: Commands,
++    res: Res<DynamicRes>,
++    missing: Query<Entity, (With<FlyCam>, Without<DynamicResolution>)>,
++    present: Query<(Entity, &DynamicResolution)>,
++) {
++    if !res.enabled || res.scale >= 1.0 {
++        for (entity, _) in &present {
++            commands.entity(entity).remove::<DynamicResolution>();
++        }
++        return;
++    }
++    let scale = DynamicResolution { scale: res.scale };
++    for entity in &missing {
++        commands.entity(entity).insert(scale);
++    }
++    for (entity, have) in &present {
++        if *have != scale {
++            commands.entity(entity).insert(scale);
++        }
++    }
++}
++
++/// The scale-up and the depth expansion after it, exactly as `fsr_pass` does them when it
++/// reconstructs nothing: the render rectangle into the picture at the window's size, then the
++/// render-size depth nearest-expanded over the display-size depth for the effects that read
++/// it there (the sun shafts; the water reads it before this, at the render size).
++fn dyn_pass(
++    view: ViewQuery<(&ViewTarget, &PreparedUpscale, Option<&ViewPrepassTextures>)>,
++    upscale: Res<UpscaleRenderer>,
++    device: Res<RenderDevice>,
++    mut ctx: RenderContext,
++) {
++    let (target, prepared, prepass) = view.into_inner();
++    if !matches!(prepared.camera.settings, UpscaleSettings::Dynamic(_)) {
++        return;
++    }
++    let Some(common) = &upscale.0 else { return };
++    let device = device.wgpu_device();
++    let encoder = ctx.command_encoder();
++    common.fallback(device, encoder, prepared, target);
++    if let Some(depth) = prepass.and_then(|prepass| prepass.depth.as_ref()) {
++        common.expand_depth(device, encoder, prepared, &depth.texture.texture);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_rendered_size_is_even_smaller_than_the_window_and_on_the_ladder() {
++        let output = UVec2::new(1280, 800);
++        for scale in LADDER[..LADDER.len() - 1].iter() {
++            let size = render_size(output, *scale);
++            assert_eq!(size.x % 2, 0, "{scale}");
++            assert_eq!(size.y % 2, 0, "{scale}");
++            assert!(size.x < output.x && size.y < output.y, "{scale}: {size:?} is smaller than the window");
++            assert!(size.x >= 64 && size.y >= 64, "{scale}: {size:?} is drawable");
++        }
++        assert_eq!(render_size(output, 1.0), output, "native is the window itself");
++        assert_eq!(render_size(output, 0.7), UVec2::new(896, 560));
++        assert_eq!(render_size(output, 0.5), UVec2::new(640, 400));
++        // Monotone: a smaller scale is never a bigger picture.
++        let sizes: Vec<UVec2> = LADDER.iter().map(|&scale| render_size(output, scale)).collect();
++        assert!(sizes.windows(2).all(|pair| pair[0].x <= pair[1].x && pair[0].y <= pair[1].y));
++    }
++
++    #[test]
++    fn native_asks_for_no_prepared_view_and_no_jitter() {
++        let output = UVec2::new(1280, 800);
++        assert_eq!(policy(1.0, output), None, "native: no override, no pass");
++        let prepared = policy(0.7, output).expect("0.7 is a prepared view");
++        assert_eq!(prepared.render_size, UVec2::new(896, 560));
++        assert_eq!(prepared.jitter_phases, 1);
++        assert!((prepared.mip_bias - 0.7f32.log2()).abs() < 1e-6, "the mip bias is log2 of the scale");
++        assert_eq!(policy(0.5, UVec2::splat(32)), None, "a view too small to halve renders natively");
++    }
++
++    #[test]
++    fn the_governor_steps_down_fast_up_slowly_and_holds_in_the_band() {
++        let target = TARGET_MS;
++        assert_eq!(step(5, target * OVER + 0.1, target), Some(4), "a little over: one step down");
++        assert_eq!(step(5, target * FAR_OVER + 0.1, target), Some(3), "far over: two steps down");
++        assert_eq!(step(1, target * FAR_OVER + 0.1, target), Some(0), "no lower than the floor");
++        assert_eq!(step(0, target * FAR_OVER + 0.1, target), None, "at the floor: nothing to do");
++        assert_eq!(step(5, target * UNDER - 0.1, target), Some(6), "under: one step up");
++        assert_eq!(step(LADDER.len() - 1, 1.0, target), None, "at native: stays");
++        assert_eq!(step(5, target, target), None, "in the band: holds");
++        assert_eq!(step(5, target * 1.04, target), None, "just over but inside the band: holds");
++    }
++
++    #[test]
++    fn the_nearest_ladder_step_is_the_one_the_governor_keeps() {
++        for (index, scale) in LADDER.iter().enumerate() {
++            assert_eq!(nearest(*scale), index);
++        }
++        assert_eq!(nearest(0.72), 4, "0.70");
++        assert_eq!(nearest(0.51), 0, "0.50");
++    }
++}
+diff --git a/engine/nvforever/src/graphics.rs b/engine/nvforever/src/graphics.rs
+index 643fe47..0ddfac6 100644
+--- a/engine/nvforever/src/graphics.rs
++++ b/engine/nvforever/src/graphics.rs
+@@ -717,18 +717,20 @@ fn sun_shadow_quality(
+ /// component follow FSR alone, and DLSS's component DLSS alone
+ /// (`upscaler::effective_temporal`).
+ #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+-fn apply(
++pub(crate) fn apply(
+     mut commands: Commands,
+     g: Res<Graphics>,
+     msaa: Res<MsaaSetting>,
+     fsr_support: Res<crate::fsr::FsrSupport>,
+     status: Option<Res<UpscalerStatus>>,
++    dynamic: Option<Res<crate::dyn_res::DynamicRes>>,
+     mut sky: ResMut<SkyState>,
+     cams: Query<(Entity, &Msaa, Option<&FsrUpscaling>, Option<&DlssUpscaling>, Has<crate::taa::TemporalAa>, Has<Fxaa>, Has<Smaa>), With<FlyCam>>,
+     suns: Query<(Entity, &DirectionalLight), With<Sun>>,
+     eye: Res<crate::eye_adapt::EyeCurve>,
+     cutouts: Option<ResMut<nvf_assets::nif_material::BlendedCutouts>>,
+     mut done: Local<Option<(Graphics, Msaa, bool, UpscalerChoice, Vec<Entity>)>>,
++    mut dynamic_before: Local<Option<bool>>,
+ ) {
+     let cam_count = cams.iter().count();
+     if cam_count == 0 {
+@@ -737,21 +739,28 @@ fn apply(
+     let upscaler = crate::upscaler::effective_temporal(g.fsr(), fsr_support.0, status.as_deref());
+     let (fsr, dlss) = (upscaler.fsr(), upscaler.dlss());
+     let temporal = upscaler != UpscalerChoice::Off;
++    // The dynamic scaler's camera draws as an upscaler's would (single-sampled, HDR, the
++    // jitter and mip bias components `upscaler::prep` requires), while no temporal upscaler
++    // draws it: FSR and DLSS are taken first (`upscaler::prep::extract`).
++    let dynamic = !temporal && dynamic.is_some_and(|dynamic| dynamic.enabled && dynamic.scale < 1.0);
+     // Blended shapes that draw the same as cut-outs (the corn rows) are cut-outs for a
+     // temporal upscaler, which needs their depth and motion (nif_material::BlendedCutouts).
+     if let Some(mut cutouts) = cutouts {
+         cutouts.set_if_neq(nvf_assets::nif_material::BlendedCutouts(temporal));
+     }
+-    let want_msaa = if g.screen_aa == ScreenAa::Off && !temporal { msaa.0 } else { Msaa::Off };
++    let want_msaa = if g.screen_aa == ScreenAa::Off && !temporal && !dynamic { msaa.0 } else { Msaa::Off };
+     let aa_matches = cams.iter().all(|(_, actual_msaa, actual_fsr, actual_dlss, taa, fxaa, smaa)| {
+         *actual_msaa == want_msaa && actual_fsr.map(|f| f.quality) == fsr && actual_dlss.map(|d| d.quality) == dlss
+-            && taa == (g.screen_aa == ScreenAa::Taa && !temporal)
++            && taa == (g.screen_aa == ScreenAa::Taa && !temporal && !dynamic)
+             && fxaa == (g.screen_aa == ScreenAa::Fxaa && !temporal)
+             && smaa == (g.screen_aa == ScreenAa::Smaa && !temporal)
+     });
++    // The scaler is not a `Graphics` row: a change of its own re-applies the camera too
++    // (turned on, or back to native), and nothing else does.
++    let dynamic_moved = dynamic_before.is_none_or(|before| before != dynamic);
+     let mut entities: Vec<Entity> = cams.iter().map(|c| c.0).chain(suns.iter().map(|s| s.0)).collect();
+     entities.sort_unstable();
+-    if aa_matches && done.as_ref().is_some_and(|(d, m, supported, effective, previous)| *d == *g && *m == msaa.0 && *supported == fsr_support.0 && *effective == upscaler && *previous == entities) {
++    if !dynamic_moved && aa_matches && done.as_ref().is_some_and(|(d, m, supported, effective, previous)| *d == *g && *m == msaa.0 && *supported == fsr_support.0 && *effective == upscaler && *previous == entities) {
+         return;
+     }
+     let first = done.is_none();
+@@ -762,6 +771,7 @@ fn apply(
+     let fsr_changed = done.as_ref().is_none_or(|(_, _, _, effective, _)| effective.fsr() != fsr);
+     let dlss_changed = done.as_ref().is_none_or(|(_, _, _, effective, _)| effective.dlss() != dlss);
+     *done = Some((*g, msaa.0, fsr_support.0, upscaler, entities));
++    *dynamic_before = Some(dynamic);
+     for (cam, cam_msaa, ..) in &cams {
+         let mut e = commands.entity(cam);
+         if g.ambient_occlusion {
+@@ -785,7 +795,7 @@ fn apply(
+         } else {
+             e.remove::<(bevy::post_process::bloom::Bloom, bevy::camera::Hdr, crate::post::ImageSpaceGlow)>();
+         }
+-        if temporal {
++        if temporal || dynamic {
+             e.insert(bevy::camera::Hdr);
+         }
+         // Eye adaptation (eye_adapt.rs) and the bright pass need the HDR view; each has
+@@ -804,11 +814,17 @@ fn apply(
+         if *cam_msaa != want_msaa {
+             e.insert(want_msaa);
+         }
+-        if g.screen_aa == ScreenAa::Taa && !temporal {
++        if g.screen_aa == ScreenAa::Taa && !temporal && !dynamic {
+             e.insert(crate::taa::components());
+-        } else {
++        } else if !dynamic {
+             e.remove::<(crate::taa::TemporalAa, TemporalJitter, MipBias)>();
+         }
++        // The dynamic scaler's camera takes the components every prepared view requires
++        // (`upscaler::prep::prepare`): the jitter (which it keeps at zero: it accumulates
++        // nothing) and the mip bias, at the render size's.
++        if dynamic {
++            e.insert((TemporalJitter::default(), MipBias(-1.0)));
++        }
+         if let Some(quality) = fsr {
+             e.insert((
+                 FsrUpscaling { quality, sharpness: if g.sharpen { 0.2 } else { 0.0 } },
+diff --git a/engine/nvforever/src/main.rs b/engine/nvforever/src/main.rs
+index 865a7a5..2618f35 100644
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@ -80,6 +80,7 @@ mod dlss_download;
+ #[cfg_attr(target_vendor = "apple", path = "nv_low_latency_apple.rs")]
+ mod nv_low_latency;
+ mod frame_pace;
++mod dyn_res;
+ mod frame_telemetry;
+ mod blit_warm;
+ mod handoff;
+@@ -514,6 +515,17 @@ struct Args {
+     /// take precedence in normal play, as for other switches. Default: default.
+     #[arg(long, value_enum)]
+     dlss_model: Option<upscaler::DlssModel>,
++    /// Dynamic resolution: draw the world smaller than the window and scale the picture back
++    /// up, by as much as holding this frame time (milliseconds, 8.33 without a value) takes.
++    /// The interface stays at the window's size. Off when not given; never in a run that
++    /// saves a picture. Saved Graphics settings take precedence in normal play, as for other
++    /// switches.
++    #[arg(long, num_args = 0..=1, default_missing_value = "8.33", require_equals = true, value_name = "MS")]
++    dyn_res: Option<f32>,
++    /// With --dyn-res: hold this scale (0.5 to 1.0) instead of letting the frame time choose
++    /// one, for measuring a scale on its own.
++    #[arg(long, requires = "dyn_res", allow_hyphen_values = true, value_name = "SCALE")]
++    dyn_res_hold: Option<f32>,
+     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
+     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
+     /// water-reflections, terrain-height-blend, terrain-anti-tiling) and choices (fxaa, smaa or taa instead of --msaa;
+@@ -1519,6 +1531,7 @@ fn main() -> AppExit {
+     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
+     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
+     .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times)))
++    .add_plugins(dyn_res::DynResPlugin(dyn_res::DynamicRes::from_args(&args)))
+     // The switches the settings page weighs against the INI (`--play` only), for the
+     // frame split's start-time decision (perf_overlay/split.rs).
+     .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play.is_some().then(|| settings::given_switches(&args, &command_line()))))
+diff --git a/engine/nvforever/src/settings.rs b/engine/nvforever/src/settings.rs
+index 5a282c5..fd69765 100644
+--- a/engine/nvforever/src/settings.rs
++++ b/engine/nvforever/src/settings.rs
+@@ -968,7 +968,7 @@ fn register_graphics(app: &mut App) {
+         },
+     );
+     nvf_play::settings::set_disabled_status(app, "latency-reduction", |w| (!crate::anti_lag::available(w)).then_some("Not on this GPU"));
+-    let switches: [Switch; 13] = [
++    let switches: [Switch; 14] = [
+         (
+             "ambient-occlusion",
+             "Ambient occlusion",
+@@ -1076,10 +1076,25 @@ fn register_graphics(app: &mut App) {
+             |w| w.resource::<Graphics>().water_mirror,
+             |w, on| w.resource_mut::<Graphics>().water_mirror = on,
+         ),
++        (
++            "dynamic-resolution",
++            "Dynamic resolution",
++            "On: the world is drawn smaller than the window and scaled back up, by as much as holding the frame time takes. Neither the interface nor the picture after it changes size.",
++            "--dyn-res, --dyn-res-hold",
++            |w| w.get_resource::<crate::dyn_res::DynamicRes>().is_some_and(|d| d.enabled),
++            |w, on| {
++                if let Some(mut dynamic) = w.get_resource_mut::<crate::dyn_res::DynamicRes>() {
++                    dynamic.enabled = on;
++                }
++            },
++        ),
+     ];
+     for (key, label, note, switches, get, set) in switches {
+         add_setting(app, Setting { key, group: GROUP_GRAPHICS, label, note, switches, get, set, slider: None });
+     }
++    nvf_play::settings::set_disabled_status(app, "dynamic-resolution", |w| {
++        crate::upscaler::temporal_active(w).then_some("Off (upscaling active)")
++    });
+ }
+ 
+ fn register_pipeline_waits(app: &mut App) {
+diff --git a/engine/nvforever/src/upscaler/prep.rs b/engine/nvforever/src/upscaler/prep.rs
+index 301743a..3c99bc1 100644
+--- a/engine/nvforever/src/upscaler/prep.rs
++++ b/engine/nvforever/src/upscaler/prep.rs
+@@ -68,6 +68,11 @@ pub(crate) enum UpscaleSettings {
+     Fsr(FsrUpscaling),
+     /// DLSS at a quality (`dlss::dlss_pass`).
+     Dlss(UpscaleQuality),
++    /// The dynamic scaler (`dyn_res`) at a scale: the world drawn smaller and scaled back up
++    /// with no history. Not a temporal upscaler, and no camera component draws it: the
++    /// governor puts it on a camera that no upscaler draws (`extract`), and
++    /// `dyn_res::dyn_pass` scales the picture up. Its `choice` is `Off`.
++    Dynamic(f32),
+ }
+ 
+ impl Default for UpscaleSettings {
+@@ -81,6 +86,7 @@ impl UpscaleSettings {
+         match self {
+             Self::Fsr(fsr) => UpscalerChoice::Fsr(fsr.quality),
+             Self::Dlss(quality) => UpscalerChoice::Dlss(quality),
++            Self::Dynamic(_) => UpscalerChoice::Off,
+         }
+     }
+ 
+@@ -169,6 +175,7 @@ pub(crate) fn policy(
+     match settings {
+         UpscaleSettings::Fsr(fsr) => crate::fsr::policy(fsr.quality, output, limits),
+         UpscaleSettings::Dlss(quality) => crate::dlss::sizing::policy(quality, output, dlss_optimal(quality)),
++        UpscaleSettings::Dynamic(scale) => crate::dyn_res::policy(scale, output),
+     }
+ }
+ 
+@@ -193,7 +200,10 @@ pub(crate) fn camera_settings(fsr: Option<&FsrUpscaling>, dlss: Option<&DlssUpsc
+ #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+ pub(crate) fn extract(
+     mut commands: Commands,
+-    cameras: Extract<Query<(RenderEntity, &Camera, &Projection, &GlobalTransform, Option<&FsrUpscaling>, Option<&DlssUpscaling>)>>,
++    cameras: Extract<Query<(
++        RenderEntity, &Camera, &Projection, &GlobalTransform, Option<&FsrUpscaling>, Option<&DlssUpscaling>,
++        Option<&crate::dyn_res::DynamicResolution>,
++    )>>,
+     existing: Query<Entity, With<UpscaleCamera>>,
+     frame: Extract<Res<FrameCount>>,
+     time: Extract<Res<Time<Real>>>,
+@@ -203,8 +213,12 @@ pub(crate) fn extract(
+     pipboy_screen: Extract<Option<Res<nvf_play::pipboy::PipBoyScreen>>>,
+ ) {
+     let mut active = Vec::new();
+-    for (entity, camera, projection, transform, fsr, dlss) in &cameras {
+-        let (Some(settings), Projection::Perspective(projection)) = (camera_settings(fsr, dlss, support.0), projection) else { continue };
++    for (entity, camera, projection, transform, fsr, dlss, dynamic) in &cameras {
++        // A temporal upscaler first: it reconstructs from several frames, which the dynamic
++        // scaler does not, so one camera is never prepared for both.
++        let settings = camera_settings(fsr, dlss, support.0)
++            .or_else(|| dynamic.filter(|dynamic| dynamic.scale < 1.0).map(|dynamic| UpscaleSettings::Dynamic(dynamic.scale)));
++        let (Some(settings), Projection::Perspective(projection)) = (settings, projection) else { continue };
+         if !camera.is_active || camera.physical_viewport_size().is_none_or(|s| s.x < 32 || s.y < 32) {
+             continue;
+         }
+@@ -360,7 +374,11 @@ pub(crate) fn prepare(
+             // Met every frame while it lasts: said once. The view renders natively, without
+             // the upscaler's jitter and mip bias, as for an unsupported size below.
+             if !warned {
+-                warn!("{} requires a single-sampled HDR view with no viewport offset; rendering natively until it is one", camera.settings.upscaler().name());
++                let name = match camera.settings {
++                    UpscaleSettings::Dynamic(_) => "dynamic resolution",
++                    settings => settings.upscaler().name(),
++                };
++                warn!("{name} requires a single-sampled HDR view with no viewport offset; rendering natively until it is one");
+                 commands.entity(entity).insert(UnsuitableViewWarned);
+             }
+             jitter.offset = Vec2::ZERO;
+@@ -390,8 +408,14 @@ pub(crate) fn prepare(
+         if matches!(camera.settings, UpscaleSettings::Dlss(_)) {
+             usages.0 |= crate::dlss::main_texture_usages();
+         }
+-        // Bevy applies its projection jitter with the opposite displacement sign.
+-        jitter.offset = -jitter_offset(camera.frame, policy.jitter_phases);
++        // Bevy applies its projection jitter with the opposite displacement sign. The
++        // dynamic scaler reconstructs nothing from several frames, so it takes no jitter:
++        // one phase is not none (wgpu-ffx still offsets by a fraction of a texel), and an
++        // offset nothing resolves only softens the picture.
++        jitter.offset = match camera.settings {
++            UpscaleSettings::Dynamic(_) => Vec2::ZERO,
++            _ => -jitter_offset(camera.frame, policy.jitter_phases),
++        };
+         bias.0 = policy.mip_bias;
+         // The ambient occlusion: at the render size before the upscaler (ssao.rs
+         // `ao_before_fsr`), or with `NVF_AO_BEFORE_FSR=0` after tonemapping, from the depth

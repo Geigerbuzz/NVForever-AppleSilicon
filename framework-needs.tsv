@@ -1,0 +1,845 @@
+function	mods	calls	mo2_plugins	mo2_calls	origin	kind	implemented	source	mods_using_it
+eval	5	478	36	2180	NVSE	function	yes	crates/fnv-script/src/vm.rs:3130	Main And Pause Menus Overhaul.esm (327); Functional Post Game Ending.esm (97); Glowing Ghosts.esp (49); Vanilla UI Plus.esp (4); Simple Freeside Overhaul.esp (1)
+Call	3	38	31	1366	NVSE	function	yes	crates/fnv-script/src/vm.rs:3149	Main And Pause Menus Overhaul.esm (24); Vanilla UI Plus.esp (12); Functional Post Game Ending.esm (2)
+let	3	50	29	3109	NVSE	syntax	yes	crates/fnv-script/src/compile/parse.rs:96	Vanilla UI Plus.esp (46); Glowing Ghosts.esp (3); Functional Post Game Ending.esm (1)
+Loop	3	36	24	574	NVSE	syntax	yes	crates/fnv-script/src/compile/parse.rs:97	Main And Pause Menus Overhaul.esm (32); Glowing Ghosts.esp (2); Vanilla UI Plus.esp (2)
+Sv_Destruct	3	11	18	154	NVSE	function	yes	crates/fnv-script/src/vm.rs:2586	Vanilla UI Plus.esp (7); Main And Pause Menus Overhaul.esm (3); Functional Post Game Ending.esm (1)
+GetPluginVersion	3	23	15	49	NVSE	function	yes	crates/fnv-script/src/vm.rs:2990	Main And Pause Menus Overhaul.esm (12); Vanilla UI Plus.esp (9); Functional Post Game Ending.esm (2)
+GetGameRestarted	2	2	47	133	FOSE1	function	yes	crates/fnv-script/src/vm.rs:3227	Functional Post Game Ending.esm (1); Glowing Ghosts.esp (1)
+IsModLoaded	2	10	40	260	FOSE1	function	yes	crates/fnv-game/src/nvse_misc.rs:85	Main And Pause Menus Overhaul.esm (6); Simple Freeside Overhaul.esp (4)
+GetGameLoaded	2	6	29	82	FOSE1	function	yes	crates/fnv-script/src/vm.rs:3226	Main And Pause Menus Overhaul.esm (5); Glowing Ghosts.esp (1)
+SetEventHandler	2	6	24	116	NVSE	function	yes	crates/fnv-script/src/vm.rs:3170	Main And Pause Menus Overhaul.esm (5); Glowing Ghosts.esp (1)
+while	2	34	23	423	NVSE	syntax	yes	crates/fnv-script/src/compile/parse.rs:96	Main And Pause Menus Overhaul.esm (32); Vanilla UI Plus.esp (2)
+Ar_Size	2	20	22	229	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	Main And Pause Menus Overhaul.esm (19); Vanilla UI Plus.esp (1)
+GetEquippedObject	2	2	22	436	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:583	Main And Pause Menus Overhaul.esm (1); Vanilla UI Plus.esp (1)
+IsFormValid	2	5	20	265	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2872	Main And Pause Menus Overhaul.esm (4); Vanilla UI Plus.esp (1)
+SetUIFloat	2	83	19	2792	FOSE1	function	yes	crates/fnv-game/src/ui_functions.rs:212	Vanilla UI Plus.esp (82); Main And Pause Menus Overhaul.esm (1)
+GetObjectType	2	7	19	146	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2855	Glowing Ghosts.esp (4); Main And Pause Menus Overhaul.esm (3)
+GetUIFloat	2	49	18	476	FOSE1	function	yes	crates/fnv-game/src/ui_functions.rs:208	Vanilla UI Plus.esp (39); Main And Pause Menus Overhaul.esm (10)
+EditorIDToFormID	2	59	17	607	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip.rs:38	Main And Pause Menus Overhaul.esm (58); Vanilla UI Plus.esp (1)
+SetFunctionValue	2	11	13	154	NVSE	function	yes	crates/fnv-script/src/vm.rs:3163	Vanilla UI Plus.esp (9); Functional Post Game Ending.esm (2)
+GetINIFloat	2	119	12	936	LU	function	yes	crates/fnv-game/src/mod_files.rs:1012	Main And Pause Menus Overhaul.esm (118); Glowing Ghosts.esp (1)
+SetOnMenuOpenEventHandler	2	9	12	34	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	Vanilla UI Plus.esp (8); Main And Pause Menus Overhaul.esm (1)
+MessageBoxEx	2	16	10	74	NVSE	function	yes	crates/fnv-script/src/vm.rs:2836	Functional Post Game Ending.esm (14); Main And Pause Menus Overhaul.esm (2)
+GetNumericIniSetting	2	5	9	33	NVSE	function	yes	crates/fnv-game/src/nvse_settings.rs:81	Main And Pause Menus Overhaul.esm (4); Vanilla UI Plus.esp (1)
+SetNumericINISetting	2	2	9	81	FOSE1	function	yes	crates/fnv-game/src/nvse_settings.rs:93	Main And Pause Menus Overhaul.esm (1); Vanilla UI Plus.esp (1)
+SetUIStringAlt	2	297	7	338	NVSE	function	yes	crates/fnv-script/src/vm.rs:3042	Main And Pause Menus Overhaul.esm (267); Vanilla UI Plus.esp (30)
+Sv_Construct	2	19	7	84	NVSE	function	yes	crates/fnv-script/src/vm.rs:2548	Main And Pause Menus Overhaul.esm (17); Vanilla UI Plus.esp (2)
+GetPerkModifier	2	5	7	45	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:361	Vanilla UI Plus.esp (3); Main And Pause Menus Overhaul.esm (2)
+GetGlobalVariable	2	15	6	14	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:389	Main And Pause Menus Overhaul.esm (14); Vanilla UI Plus.esp (1)
+GetUIString	2	27	5	46	JIP	function	yes	crates/fnv-game/src/ui_functions.rs:211	Vanilla UI Plus.esp (14); Main And Pause Menus Overhaul.esm (13)
+MessageBoxExAlt	2	9	5	86	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:550	Main And Pause Menus Overhaul.esm (8); Functional Post Game Ending.esm (1)
+GetInventoryWeight	2	3	5	14	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:679	Main And Pause Menus Overhaul.esm (2); Vanilla UI Plus.esp (1)
+GetNVSEVersionFull	2	3	5	7	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:296	Functional Post Game Ending.esm (2); Vanilla UI Plus.esp (1)
+GetStringGameSetting	2	6	4	10	NVSE	function	yes	crates/fnv-game/src/nvse_misc.rs:130	Main And Pause Menus Overhaul.esm (5); Vanilla UI Plus.esp (1)
+GetSelectedItemRef	2	4	4	8	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:251	Vanilla UI Plus.esp (3); Main And Pause Menus Overhaul.esm (1)
+GetMenuTargetRef	2	3	4	6	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:240	Vanilla UI Plus.esp (2); Main And Pause Menus Overhaul.esm (1)
+ToNumber	2	170	1	11	NVSE	function	yes	crates/fnv-script/src/vm.rs:3139	Main And Pause Menus Overhaul.esm (159); Vanilla UI Plus.esp (11)
+GetModIndex	1	4	24	75	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2904	Main And Pause Menus Overhaul.esm (4)
+Ar_Null	1	1	20	254	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	Main And Pause Menus Overhaul.esm (1)
+IsKeyPressed	1	9	18	189	FOSE1	function	yes	crates/fnv-game/src/nvse_small.rs:437	Main And Pause Menus Overhaul.esm (9)
+Break	1	13	16	71	NVSE	syntax	yes	crates/fnv-script/src/compile/parse.rs:98	Main And Pause Menus Overhaul.esm (13)
+Continue	1	6	16	170	NVSE	syntax	yes	crates/fnv-script/src/compile/parse.rs:101	Main And Pause Menus Overhaul.esm (6)
+CallAfterSeconds	1	37	15	82	NVSE	function	yes	crates/fnv-game/src/delayed.rs:74	Main And Pause Menus Overhaul.esm (37)
+SetNumericGameSetting	1	2	14	266	FOSE1	function	yes	crates/fnv-game/src/nvse_misc.rs:134	Vanilla UI Plus.esp (2)
+SetUIString	1	21	12	256	FOSE1	function	yes	crates/fnv-game/src/ui_functions.rs:214	Vanilla UI Plus.esp (21)
+GetSourceModIndex	1	4	12	37	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2912	Main And Pause Menus Overhaul.esm (4)
+Ar_Find	1	11	11	77	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	Main And Pause Menus Overhaul.esm (11)
+IsControlPressed	1	1	11	115	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:152	Main And Pause Menus Overhaul.esm (1)
+Ar_Construct	1	1	11	57	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	Main And Pause Menus Overhaul.esm (1)
+SetOnMenuCloseEventHandler	1	8	10	40	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	Vanilla UI Plus.esp (8)
+GetNumericGameSetting	1	5	10	81	FOSE1	function	yes	crates/fnv-game/src/nvse_misc.rs:129	Main And Pause Menus Overhaul.esm (5)
+Ar_Append	1	3	10	61	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	Main And Pause Menus Overhaul.esm (3)
+GetWeaponItemModEffect	1	3	10	49	NVSE	function	yes	crates/fnv-game/src/nvse_actor.rs:46	Vanilla UI Plus.esp (3)
+ForEach	1	2	10	151	NVSE	syntax	yes	crates/fnv-script/src/compile/parse.rs:96	Glowing Ghosts.esp (2)
+GetBaseHealth	1	2	10	36	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:537	Vanilla UI Plus.esp (2)
+FileExists	1	3	9	112	JIP	function	yes	crates/fnv-game/src/mod_files.rs:1307	Main And Pause Menus Overhaul.esm (3)
+GetEditorID	1	3	9	66	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip.rs:47	Main And Pause Menus Overhaul.esm (3)
+GetWeaponItemModValue1	1	3	9	43	NVSE	function	yes	crates/fnv-game/src/nvse_actor.rs:46	Vanilla UI Plus.esp (3)
+SetGameHour	1	1	9	83	JIP	function	yes	crates/fnv-game/src/nvse_jip.rs:72	Functional Post Game Ending.esm (1)
+IsPowerArmor	1	1	9	69	FOSE1	function	yes	crates/fnv-game/src/nvse_misc.rs:79	Main And Pause Menus Overhaul.esm (1)
+GetNVSEVersion	1	1	9	13	NVSE	function	yes	crates/fnv-script/src/vm.rs:2983	Main And Pause Menus Overhaul.esm (1)
+SetUIFloatAlt	1	784	8	879	NVSE	function	yes	crates/fnv-game/src/ui_functions.rs:213	Main And Pause Menus Overhaul.esm (784)
+SetGameMainLoopCallback	1	7	8	108	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:385	Main And Pause Menus Overhaul.esm (7)
+ToggleHardcoreTracking	1	2	8	140	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:295	Functional Post Game Ending.esm (2)
+GetGameDaysPassed	1	2	8	57	JIP	function	yes	crates/fnv-game/src/nvse_jip.rs:64	Functional Post Game Ending.esm (2)
+GetArmorDT	1	1	8	27	NVSE	function	yes	crates/fnv-game/src/nvse.rs:446	Vanilla UI Plus.esp (1)
+GetArmorClass	1	1	8	23	LU	function	yes	crates/fnv-script/src/vm/jip.rs:443	Vanilla UI Plus.esp (1)
+SetINIFloat	1	321	7	976	LU	function	yes	crates/fnv-game/src/mod_files.rs:1019	Main And Pause Menus Overhaul.esm (321)
+Floor	1	47	7	19	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2948	Main And Pause Menus Overhaul.esm (47)
+GetWeaponSkill	1	5	7	22	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:137	Vanilla UI Plus.esp (5)
+CallAfterFrames	1	2	7	117	NVSE	function	yes	crates/fnv-game/src/delayed.rs:77	Main And Pause Menus Overhaul.esm (2)
+SetOnKeyDownEventHandler	1	1	7	114	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	Main And Pause Menus Overhaul.esm (1)
+GetOptionalPatch	1	1	7	13	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1429	Vanilla UI Plus.esp (1)
+GetNVSEBeta	1	1	7	9	NVSE	function	yes	crates/fnv-script/src/vm.rs:2987	Main And Pause Menus Overhaul.esm (1)
+CallWhen	1	151	6	21	NVSE	function	yes	crates/fnv-game/src/delayed.rs:81	Main And Pause Menus Overhaul.esm (151)
+IsPluginInstalled	1	11	6	8	NVSE	function	yes	crates/fnv-script/src/vm.rs:2990	Main And Pause Menus Overhaul.esm (11)
+EnableButton	1	7	6	48	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:177	Main And Pause Menus Overhaul.esm (7)
+GetVariable	1	4	6	557	NVSE	function	yes	crates/fnv-game/src/nvse.rs:601	Main And Pause Menus Overhaul.esm (4)
+Sv_Replace	1	3	6	20	NVSE	function	yes	crates/fnv-script/src/vm.rs:2613	Main And Pause Menus Overhaul.esm (3)
+GetWeaponRefModFlags	1	1	6	38	JIP	function	yes	crates/fnv-game/src/nvse_jip.rs:126	Vanilla UI Plus.esp (1)
+GetUIFloatAlt	1	965	5	76	NVSE	function	yes	crates/fnv-game/src/ui_functions.rs:209	Main And Pause Menus Overhaul.esm (965)
+EnableKey	1	23	5	68	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:165	Main And Pause Menus Overhaul.esm (23)
+DisableKey	1	22	5	54	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:177	Main And Pause Menus Overhaul.esm (22)
+GetFilesInFolder	1	8	5	21	LU	function	yes	crates/fnv-game/src/mod_files.rs:1323	Main And Pause Menus Overhaul.esm (8)
+Ar_Erase	1	7	5	21	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	Main And Pause Menus Overhaul.esm (7)
+DisableButton	1	4	5	42	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:177	Main And Pause Menus Overhaul.esm (4)
+GetWeaponRequiredSkill	1	4	5	12	NVSE	function	yes	crates/fnv-game/src/nvse.rs:128	Vanilla UI Plus.esp (4)
+Sv_Find	1	1	5	14	NVSE	function	yes	crates/fnv-script/src/vm.rs:2598	Main And Pause Menus Overhaul.esm (1)
+GetWeaponRequiredStrength	1	1	5	11	NVSE	function	yes	crates/fnv-game/src/nvse.rs:129	Vanilla UI Plus.esp (1)
+SetEventHandlerAlt	1	1	5	9	NVSE	function	yes	crates/fnv-script/src/vm.rs:3170	Main And Pause Menus Overhaul.esm (1)
+GetNVSERevision	1	1	5	7	NVSE	function	yes	crates/fnv-script/src/vm.rs:2984	Main And Pause Menus Overhaul.esm (1)
+Ar_HasKey	1	157	4	90	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	Main And Pause Menus Overhaul.esm (157)
+ActorValueToStringC	1	5	4	8	NVSE	function	yes	crates/fnv-game/src/nvse_misc.rs:254	Vanilla UI Plus.esp (5)
+SetFullNameAlt	1	1	4	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:723	Functional Post Game Ending.esm (1)
+ShowQuantityMenu	1	86	3	3	JIP	function	yes	crates/fnv-game/src/nvse_jip12.rs:680	Main And Pause Menus Overhaul.esm (86)
+InjectUIXML	1	25	3	3	JIP	function	yes	crates/fnv-game/src/ui_functions.rs:293	Main And Pause Menus Overhaul.esm (25)
+SetNifBlockFlag	1	16	3	498	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:641	Glowing Ghosts.esp (16)
+GetNifBlockFlag	1	9	3	18	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:726	Glowing Ghosts.esp (9)
+UnloadUIComponent	1	7	3	31	JIP	function	yes	crates/fnv-game/src/ui_functions.rs:309	Main And Pause Menus Overhaul.esm (7)
+GetINIString	1	7	3	12	LU	function	yes	crates/fnv-game/src/mod_files.rs:1012	Main And Pause Menus Overhaul.esm (7)
+HasEffectShader	1	6	3	4	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:153	Glowing Ghosts.esp (6)
+GetPickupSound	1	4	3	18	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:511	Main And Pause Menus Overhaul.esm (4)
+GetActiveMenuMode	1	2	3	10	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1420	Vanilla UI Plus.esp (2)
+GetValueAlt	1	1	3	12	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:133	Vanilla UI Plus.esp (1)
+GetActorsByProcessingLevel	1	1	3	9	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:780	Glowing Ghosts.esp (1)
+SetCursorPos	1	1	3	8	JIP	function	yes	crates/fnv-game/src/nvse_jip9.rs:227	Main And Pause Menus Overhaul.esm (1)
+GetCursorPos	1	1	3	6	JIP	function	yes	crates/fnv-game/src/nvse_jip9.rs:209	Main And Pause Menus Overhaul.esm (1)
+SetOnControlUpEventHandler	1	1	3	4	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	Main And Pause Menus Overhaul.esm (1)
+GetModName	1	1	3	3	LU	function	yes	crates/fnv-script/src/vm/jip.rs:250	Functional Post Game Ending.esm (1)
+SetOnCraftingEventHandler	1	1	3	3	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	Main And Pause Menus Overhaul.esm (1)
+SetUIFloatGradual	1	52	2	18	JIP	function	yes	crates/fnv-game/src/ui_more.rs:633	Main And Pause Menus Overhaul.esm (52)
+SetImageSpaceModTrait	1	25	2	266	JIP	function	yes	crates/fnv-game/src/nvse_traits.rs:195	Main And Pause Menus Overhaul.esm (25)
+AddTileFromTemplate	1	11	2	16	JIP	function	yes	crates/fnv-script/src/vm.rs:3037	Main And Pause Menus Overhaul.esm (11)
+IsDLLLoaded	1	7	2	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:226	Main And Pause Menus Overhaul.esm (7)
+GetActiveQuest	1	4	2	6	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:1240	Main And Pause Menus Overhaul.esm (4)
+GetObjectiveText	1	4	2	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:519	Main And Pause Menus Overhaul.esm (4)
+SetOnMenuClickEventHandler	1	3	2	3	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	Main And Pause Menus Overhaul.esm (3)
+GetPressedButtons	1	1	2	20	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:166	Main And Pause Menus Overhaul.esm (1)
+Pow	1	1	2	16	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2959	Vanilla UI Plus.esp (1)
+GetINISection	1	1	2	8	LU	function	yes	crates/fnv-game/src/mod_files.rs:1086	Main And Pause Menus Overhaul.esm (1)
+GetRecipeOutputForms	1	1	2	4	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:1236	Vanilla UI Plus.esp (1)
+GetIsPoisoned	1	1	2	3	JIP	function	yes	crates/fnv-game/src/nvse_jip4.rs:612	Vanilla UI Plus.esp (1)
+CompileScript	1	1	2	2	NVSE	function	yes	crates/fnv-game/src/nvse_rest.rs:161	Main And Pause Menus Overhaul.esm (1)
+GetRecipeMenuSelection	1	1	2	2	JIP	function	yes	crates/fnv-game/src/nvse_jip12.rs:642	Vanilla UI Plus.esp (1)
+Sv_Insert	1	12	1	12	NVSE	function	yes	crates/fnv-script/src/vm.rs:2645	Vanilla UI Plus.esp (12)
+GetStringSetting	1	10	1	6	LU	function	yes	crates/fnv-script/src/vm/jip.rs:525	Main And Pause Menus Overhaul.esm (10)
+Ceil	1	6	1	8	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2948	Main And Pause Menus Overhaul.esm (6)
+GetUserTime	1	3	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_data.rs:64	Main And Pause Menus Overhaul.esm (3)
+ShowTextInputMenu	1	1	1	3	JIP	function	yes	crates/fnv-script/src/vm.rs:3041	Main And Pause Menus Overhaul.esm (1)
+SetJohnnyOnDyingEventHandler	1	1	1	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip3.rs:406	Main And Pause Menus Overhaul.esm (1)
+CreateTempRef	1	1	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_items.rs:229	Vanilla UI Plus.esp (1)
+GetFormOverrideIndex	1	1	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:251	Functional Post Game Ending.esm (1)
+InjectUIComponent	1	1	1	1	JIP	function	yes	crates/fnv-script/src/vm.rs:3042	Vanilla UI Plus.esp (1)
+IsFormOverridden	1	1	1	1	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:251	Functional Post Game Ending.esm (1)
+RunScript	1	1	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:522	Vanilla UI Plus.esp (1)
+SetJohnnyOnChallengeCompleteEventHandler	1	1	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip3.rs:406	Main And Pause Menus Overhaul.esm (1)
+SetJohnnyOnCompleteQuestEventHandler	1	1	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip3.rs:406	Main And Pause Menus Overhaul.esm (1)
+SetOnActorValueChangeEventHandler	1	1	1	1	JohnnyGuitar	function	yes	crates/fnv-script/src/vm/jip.rs:374	Main And Pause Menus Overhaul.esm (1)
+ModUIFloat	1	118	0	0	NVSE	function	yes	crates/fnv-game/src/ui_functions.rs:216	Main And Pause Menus Overhaul.esm (118)
+CloseActiveMenu	1	89	0	0	JIP	function	yes	crates/fnv-game/src/nvse_jip9.rs:263	Main And Pause Menus Overhaul.esm (89)
+SetSystemColor	1	83	0	0	JIP	function	yes	crates/fnv-game/src/nvse_jip9.rs:341	Main And Pause Menus Overhaul.esm (83)
+GetQuestCompletedAlt	1	66	0	0	Anh	function	yes	crates/fnv-game/src/nvse_anh.rs:63	Main And Pause Menus Overhaul.esm (66)
+ActorHasEffect	1	29	0	0	LU	function	yes	crates/fnv-game/src/nvse_lutana.rs:429	Glowing Ghosts.esp (29)
+AddBaseEffectListEffect	1	29	0	0	JIP	function	yes	crates/fnv-game/src/nvse_jip8.rs:298	Glowing Ghosts.esp (29)
+GetHardcoreStageThreshold	1	20	0	0	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:283	Main And Pause Menus Overhaul.esm (20)
+sv_ToUpper	1	12	0	0	NVSE	function	yes	crates/fnv-script/src/vm.rs:2687	Main And Pause Menus Overhaul.esm (12)
+ClickMenuButton	1	8	0	0	JIP	function	yes	crates/fnv-game/src/ui_functions.rs:357	Main And Pause Menus Overhaul.esm (8)
+GetKeyName	1	8	0	0	NVSE	function	yes	crates/fnv-game/src/script_input.rs:151	Main And Pause Menus Overhaul.esm (8)
+Sv_PadStart	1	8	0	0	Anh	function	yes	crates/fnv-script/src/vm/anh.rs:195	Main And Pause Menus Overhaul.esm (8)
+GetNumKeysPressed	1	5	0	0	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:173	Main And Pause Menus Overhaul.esm (5)
+GetNumMouseButtonsPressed	1	5	0	0	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:173	Main And Pause Menus Overhaul.esm (5)
+AsciiToChar	1	4	0	0	NVSE	function	yes	crates/fnv-script/src/vm.rs:3248	Main And Pause Menus Overhaul.esm (4)
+ClickMenuTile	1	4	0	0	JIP	function	yes	crates/fnv-game/src/ui_functions.rs:367	Main And Pause Menus Overhaul.esm (4)
+GetPutdownSound	1	4	0	0	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:254	Main And Pause Menus Overhaul.esm (4)
+GetActiveObjectives	1	3	0	0	JIP	function	yes	crates/fnv-game/src/nvse_jip10.rs:257	Main And Pause Menus Overhaul.esm (3)
+AttachLight	1	2	0	0	JIP	function	yes	crates/fnv-game/src/nvse_unlisted.rs:194	Glowing Ghosts.esp (2)
+GetQuestFlag	1	2	0	0	JIP	function	yes	crates/fnv-game/src/nvse_jip4.rs:491	Main And Pause Menus Overhaul.esm (2)
+ClearActiveQuest	1	1	0	0	JIP	function	yes	crates/fnv-game/src/nvse_jip10.rs:276	Main And Pause Menus Overhaul.esm (1)
+GetActiveUIComponentFullName	1	1	0	0	JIP	function	yes	crates/fnv-game/src/ui_functions.rs:340	Main And Pause Menus Overhaul.esm (1)
+GetLocationName	1	1	0	0	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg5.rs:426	Main And Pause Menus Overhaul.esm (1)
+GetQuestObjectiveCount	1	1	0	0	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:784	Main And Pause Menus Overhaul.esm (1)
+GetQuestObjectives	1	1	0	0	JIP	function	yes	crates/fnv-game/src/nvse_jip10.rs:263	Main And Pause Menus Overhaul.esm (1)
+GetQuests	1	1	0	0	JIP	function	yes	crates/fnv-game/src/nvse_jip10.rs:271	Main And Pause Menus Overhaul.esm (1)
+IsButtonDisabled	1	1	0	0	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:183	Main And Pause Menus Overhaul.esm (1)
+SetCurrentQuest	1	1	0	0	FOSE1	function	yes	crates/fnv-game/src/nvse_rest.rs:116	Main And Pause Menus Overhaul.esm (1)
+WriteStringToFile	1	1	0	0	JIP	function	yes	crates/fnv-script/src/vm.rs:3057	Main And Pause Menus Overhaul.esm (1)
+ListAddForm	0	0	31	4294	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:851	
+PrintToConsole	0	0	19	187	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2761	
+ListGetNthForm	0	0	16	120	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:839	
+ListGetCount	0	0	16	73	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2880	
+AuxiliaryVariableSetFloat	0	0	15	649	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+BuildRef	0	0	15	85	NVSE	function	yes	crates/fnv-game/src/nvse_items.rs:234	
+Print	0	0	15	67	NVSE	function	yes	crates/fnv-script/src/vm.rs:2847	
+AuxiliaryVariableGetFloat	0	0	14	1047	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+GetWeaponType	0	0	14	110	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:139	
+GetBaseObject	0	0	14	93	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2889	
+AddItemAlt	0	0	14	76	JIP	function	yes	crates/fnv-game/src/nvse_jip.rs:87	
+GetLoadedTypeArray	0	0	14	48	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:1066	
+ClearFileCacheShowOff	0	0	14	23	ShowOff	function	yes	crates/fnv-game/src/mod_files.rs:1154	
+IsSpellTargetAlt	0	0	13	147	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:179	
+GetINIFloatOrDefault_Cached	0	0	12	1390	ShowOff	function	yes	crates/fnv-game/src/mod_files.rs:1102	
+MessageExAlt	0	0	11	106	JIP	function	yes	crates/fnv-script/src/vm.rs:3057	
+AuxiliaryVariableErase	0	0	11	94	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+EquipItemAlt	0	0	11	65	JIP	function	yes	crates/fnv-game/src/nvse_jip.rs:116	
+SetName	0	0	10	945	FOSE1	function	yes	crates/fnv-script/src/vm.rs:3332	
+GetFormFromMod	0	0	10	638	LU	function	yes	crates/fnv-script/src/vm/jip.rs:264	
+SetUIStringEx	0	0	10	487	NVSE	function	yes	crates/fnv-script/src/vm.rs:3042	
+Clamp	0	0	10	451	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip.rs:51	
+SetNthPerkEntryValue1	0	0	10	207	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:334	
+AuxiliaryVariableSetRef	0	0	10	98	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+IsReference	0	0	10	79	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2898	
+IsRefInList	0	0	10	36	NVSE	function	yes	crates/fnv-game/src/nvse_misc.rs:187	
+Ar_List	0	0	10	20	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+GetMaxOf	0	0	10	19	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:225	
+GetEquippedWeaponModFlags	0	0	10	14	NVSE	function	yes	crates/fnv-game/src/nvse_jip.rs:130	
+Rand	0	0	9	66	NVSE	function	yes	crates/fnv-script/src/vm.rs:2971	
+ListGetFormIndex	0	0	9	64	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:845	
+GetRefCount	0	0	9	18	FOSE1	function	yes	crates/fnv-game/src/nvse_misc.rs:161	
+GetWaterImmersionPerc	0	0	9	16	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:230	
+SetMCMString	0	0	8	3002	MCM	function	yes	crates/fnv-script/src/vm.rs:3306	
+SetMCMFloat	0	0	8	2505	MCM	function	yes	crates/fnv-game/src/ui_functions.rs:223	
+SetSoundSourceFile	0	0	8	436	JIP	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+RemoveItemTarget	0	0	8	412	JIP	function	yes	crates/fnv-game/src/nvse_jip.rs:102	
+IsButtonPressed	0	0	8	143	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:167	
+SetNthEffectTraitNumeric	0	0	8	132	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:94	
+AuxiliaryVariableGetString	0	0	8	115	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+StopIdle	0	0	8	45	JIP	function	yes	crates/fnv-game/src/nvse_plugins.rs:536	
+GetCrosshairRef	0	0	8	32	FOSE1	function	yes	crates/fnv-game/src/nvse_other.rs:392	
+GetMinOf	0	0	8	27	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:225	
+Ar_BadNumericIndex	0	0	8	21	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+StopSound	0	0	8	19	JIP	function	yes	crates/fnv-game/src/nvse_sound.rs:150	
+GetBaseForm	0	0	8	8	NVSE	function	yes	crates/fnv-game/src/nvse_misc.rs:71	
+GetMCMFloat	0	0	7	472	MCM	function	yes	crates/fnv-game/src/ui_functions.rs:222	
+EnableControl	0	0	7	132	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:188	
+DisableControl	0	0	7	81	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:188	
+IsAnimPlayingEx	0	0	7	79	JIP	function	yes	crates/fnv-game/src/nvse_plugins.rs:547	
+GetDistance3D	0	0	7	67	LU	function	yes	crates/fnv-game/src/nvse_jip.rs:55	
+MessageEx	0	0	7	56	NVSE	function	yes	crates/fnv-script/src/vm.rs:2829	
+IsInWater	0	0	7	55	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:230	
+AuxiliaryVariableGetRef	0	0	7	46	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+IsInAir	0	0	7	27	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:234	
+GetParentCell	0	0	7	25	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:572	
+IsSoundPlaying	0	0	7	25	JIP	function	yes	crates/fnv-game/src/nvse_sound.rs:142	
+UnequipItemAlt	0	0	7	21	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:402	
+GetWeaponAmmo	0	0	7	19	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:99	
+IsPlayerSwimming	0	0	7	19	NVSE	function	yes	crates/fnv-game/src/nvse_actor.rs:200	
+TapControl	0	0	7	18	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:204	
+GetName	0	0	7	15	NVSE	function	yes	crates/fnv-game/src/nvse.rs:570	
+GetNthEffectBase	0	0	7	15	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:311	
+GetParentWorldspace	0	0	7	14	FOSE1	function	yes	crates/fnv-game/src/nvse_refs.rs:141	
+TogglePipBoyLight	0	0	7	14	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1255	
+GetNumEffects	0	0	7	11	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:310	
+GetCalculatedWeaponDamage	0	0	7	10	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:554	
+RemoveMeIRAlt	0	0	7	10	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:168	
+GetWeaponFlags1	0	0	7	9	NVSE	function	yes	crates/fnv-game/src/nvse.rs:116	
+GetWeaponSightFOV	0	0	7	7	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:135	
+LeveledListAddForm	0	0	6	4949	LU	function	yes	crates/fnv-game/src/nvse_leveled.rs:170	
+SetSoundTraitNumeric	0	0	6	675	JIP	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+GetWeight	0	0	6	286	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:442	
+ListRemoveForm	0	0	6	105	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:871	
+AuxiliaryVariableSetString	0	0	6	86	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+InsertNode	0	0	6	86	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:784	
+CastImmediate	0	0	6	83	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:424	
+GetControl	0	0	6	71	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:158	
+SetBit	0	0	6	71	NVSE	function	yes	crates/fnv-script/src/vm.rs:3255	
+GetHitAttacker	0	0	6	68	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:464	
+ModelHasBlock	0	0	6	67	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:871	
+SetSpeedMult	0	0	6	38	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:382	
+IsIdlePlayingEx	0	0	6	32	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:253	
+RemoveEventHandler	0	0	6	32	NVSE	function	yes	crates/fnv-script/src/vm.rs:3170	
+GetController	0	0	6	29	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:165	
+SetOnHitEventHandler	0	0	6	19	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+GetArmorArmorRating	0	0	6	15	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:445	
+GetEquippedItemRef	0	0	6	13	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:698	
+GetProjectileRefSource	0	0	6	12	JIP	function	yes	crates/fnv-game/src/nvse_proj.rs:173	
+IsInKillCam	0	0	6	12	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:226	
+RefreshItemsList	0	0	6	12	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:267	
+SetOnKeyUpEventHandler	0	0	6	12	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+GetSelfAlt	0	0	6	11	NVSE	function	yes	crates/fnv-game/src/nvse_items.rs:241	
+GetCreatureType	0	0	6	10	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:497	
+GetEquippedCurrentHealth	0	0	6	9	FOSE1	function	yes	crates/fnv-game/src/nvse_items.rs:125	
+GetHitProjectile	0	0	6	7	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:464	
+GetPlayerCurrentAmmo	0	0	6	7	NVSE	function	yes	crates/fnv-game/src/nvse_items.rs:103	
+SetNifBlockTranslation	0	0	5	176	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:639	
+SetNifBlockRotation	0	0	5	99	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:640	
+GetKiller	0	0	5	53	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:379	
+LogicalAnd	0	0	5	51	FOSE1	function	yes	crates/fnv-script/src/vm.rs:3255	
+GetPipBoyMode	0	0	5	45	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip2.rs:452	
+LNGetName	0	0	5	44	LU	function	yes	crates/fnv-script/src/vm/jip.rs:487	
+BaseRemoveItem	0	0	5	37	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:658	
+SetFormDescription	0	0	5	34	JIP	function	yes	crates/fnv-script/src/vm.rs:3057	
+ReloadEquippedModels	0	0	5	32	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1413	
+Update3D	0	0	5	28	NVSE	function	yes	crates/fnv-game/src/nvse_amata.rs:177	
+SetIdleAnimPath	0	0	5	27	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:143	
+SendStealingAlarm	0	0	5	23	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_gaps.rs:1379	
+AttachModel	0	0	5	22	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:784	
+GetPCUsingScope	0	0	5	20	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:219	
+SetJohnnyOnRenderUpdateEventHandler	0	0	5	17	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip3.rs:406	
+SetWeaponAmmo	0	0	5	17	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:436	
+SetWeaponSightFOV	0	0	5	16	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:436	
+SetOnControlDownEventHandler	0	0	5	14	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+GetCurrentAmmo	0	0	5	12	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:142	
+GetScript	0	0	5	12	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:662	
+GetAllItemRefs	0	0	5	11	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:186	
+Ar_Map	0	0	5	10	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+GetItemRefCurrentHealth	0	0	5	9	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:207	
+GetPCUsingIronSights	0	0	5	8	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:219	
+IsScripted	0	0	5	8	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:662	
+GetActorVelocity	0	0	5	7	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:237	
+IsEquipped	0	0	5	7	NVSE	function	yes	crates/fnv-game/src/nvse_data.rs:95	
+SetOnAnimActionEventHandler	0	0	5	6	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+GetAshPileSource	0	0	5	5	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:113	
+SetActorAnimationPath	0	0	4	2154	kNVSE	function	yes	crates/fnv-game/src/nvse_anim.rs:186	
+SetWeatherRGBColor	0	0	4	688	ButcherPete	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+SetValueAlt	0	0	4	446	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:580	
+PrintDebug	0	0	4	229	NVSE	function	yes	crates/fnv-script/src/vm.rs:2800	
+HasKeyword	0	0	4	224	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:261	
+Sv_Count	0	0	4	101	NVSE	function	yes	crates/fnv-script/src/vm.rs:2565	
+AssignKeyword	0	0	4	97	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:261	
+AuxiliaryVariableGetSize	0	0	4	93	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+MoveToEditorPosition	0	0	4	71	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:432	
+SetOnPlayGroupEventHandler	0	0	4	64	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+Goto	0	0	4	63	FOSE1	function	yes	crates/fnv-script/src/compile/parse.rs:100	
+SetAttackDamage	0	0	4	54	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:436	
+Label	0	0	4	42	FOSE1	function	yes	crates/fnv-script/src/compile/parse.rs:99	
+PlayAnimSequence	0	0	4	34	JIP	function	yes	crates/fnv-game/src/anims.rs:273	
+GetCurrentHealth	0	0	4	30	FOSE1	function	yes	crates/fnv-game/src/nvse_items.rs:150	
+GetModINISetting	0	0	4	30	MCM	function	yes	crates/fnv-game/src/mod_files.rs:1280	
+ActivateAnim	0	0	4	29	kNVSE	function	yes	crates/fnv-game/src/nvse_anim.rs:216	
+GetFormDescription	0	0	4	29	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:497	
+SetOnProjectileImpactEventHandler	0	0	4	25	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+DeactivateAnim	0	0	4	24	kNVSE	function	yes	crates/fnv-game/src/nvse_anim.rs:254	
+AuxiliaryVariableGetAsArray	0	0	4	20	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+AuxiliaryVariableGetType	0	0	4	20	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+SetOnUseAidItemEventHandler	0	0	4	20	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+ToggleHUDCursor	0	0	4	20	JIP	function	yes	crates/fnv-game/src/nvse_jip9.rs:196	
+GetInvRefsForItem	0	0	4	18	NVSE	function	yes	crates/fnv-game/src/nvse_data.rs:85	
+GetProjectileRefImpactRef	0	0	4	18	JIP	function	yes	crates/fnv-game/src/nvse_proj.rs:178	
+SetRepairList	0	0	4	18	FOSE1	function	yes	crates/fnv-game/src/nvse_plugins.rs:312	
+GetAmmoEffectTraitNumeric	0	0	4	16	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:372	
+SetObjectEffect	0	0	4	16	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:596	
+SetWeaponOut	0	0	4	15	JIP	function	yes	crates/fnv-game/src/nvse_hud.rs:176	
+GetItemValue	0	0	4	14	FOSE1	function	yes	crates/fnv-script/src/vm/jip.rs:938	
+GetListForms	0	0	4	14	NVSE	function	yes	crates/fnv-game/src/nvse_misc.rs:194	
+GetPerkFlag	0	0	4	13	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:422	
+ToggleVanityWheel	0	0	4	12	JIP	function	yes	crates/fnv-game/src/nvse_jip9.rs:247	
+SetDelayElapsed	0	0	4	11	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:257	
+GetDistance2D	0	0	4	10	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:758	
+ToggleBipedSlotVisibility	0	0	4	10	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1267	
+GetBit	0	0	4	9	NVSE	function	yes	crates/fnv-script/src/vm.rs:3255	
+ListRemoveNthForm	0	0	4	9	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:885	
+GetAllItems	0	0	4	8	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:685	
+GetAutoMove	0	0	4	8	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:216	
+GetHitHealthDamage	0	0	4	8	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:464	
+GetPlayerCurrentAmmoRounds	0	0	4	8	NVSE	function	yes	crates/fnv-game/src/nvse_gaps.rs:1184	
+LeveledListClear	0	0	4	8	LU	function	yes	crates/fnv-game/src/nvse_leveled.rs:195	
+GetActorValueModifier	0	0	4	7	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:475	
+ScriptWait	0	0	4	7	JIP	function	yes	crates/fnv-game/src/nvse_ttw.rs:63	
+GetTeammates	0	0	4	6	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:770	
+GetWeatherRGBColor	0	0	4	6	ButcherPete	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+AddSpellNS	0	0	4	4	FOSE1	function	yes	crates/fnv-game/src/nvse_other.rs:350	
+GetCrosshairWater	0	0	4	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1425	
+GetNthAmmoEffect	0	0	4	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:365	
+GetNumAmmoEffects	0	0	4	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:364	
+GetWeaponFlags2	0	0	4	4	NVSE	function	yes	crates/fnv-game/src/nvse.rs:117	
+ReleaseKey	0	0	4	4	FOSE1	function	yes	crates/fnv-game/src/nvse_rest.rs:145	
+ToggleItemUnique	0	0	4	4	JIP	function	yes	crates/fnv-game/src/nvse_plugins.rs:503	
+SetNifBlockScale	0	0	3	183	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:638	
+SetBipedModelPathAlt	0	0	3	172	JIP	function	yes	crates/fnv-script/src/vm.rs:3057	
+GetSoundTraitNumeric	0	0	3	90	JIP	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+GetINIStringOrDefault_Cached	0	0	3	81	ShowOff	function	yes	crates/fnv-game/src/mod_files.rs:1102	
+SetWeaponSkill	0	0	3	71	NVSE	function	yes	crates/fnv-game/src/nvse.rs:436	
+IsAnimPlayingAlt	0	0	3	62	kNVSE	function	yes	crates/fnv-game/src/nvse_anim.rs:290	
+GetEquipmentBipedMask	0	0	3	60	NVSE	function	yes	crates/fnv-game/src/nvse_actor.rs:185	
+SetEquipmentBipedMask	0	0	3	56	NVSE	function	yes	crates/fnv-game/src/nvse_plugins.rs:320	
+fmod	0	0	3	51	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2964	
+GetWeaponReloadAnim	0	0	3	39	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:127	
+DispatchEvent	0	0	3	38	NVSE	function	yes	crates/fnv-script/src/vm.rs:3170	
+DebugPrint	0	0	3	36	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2768	
+GetEquipType	0	0	3	33	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:691	
+GetWeaponAttackAnimation	0	0	3	32	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:108	
+GetLeftTrigger	0	0	3	31	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:171	
+HasScriptCommand	0	0	3	30	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:492	
+Lerp	0	0	3	29	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip2.rs:447	
+GetPerkRank	0	0	3	27	NVSE	function	yes	crates/fnv-game/src/nvse_actor.rs:108	
+ListClear	0	0	3	27	NVSE	function	yes	crates/fnv-game/src/nvse.rs:894	
+SetVariable	0	0	3	26	NVSE	function	yes	crates/fnv-game/src/nvse.rs:601	
+GetNthEffectTraitNumeric	0	0	3	23	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:94	
+HasScriptBlock	0	0	3	23	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:751	
+IsOwned	0	0	3	23	NVSE	function	yes	crates/fnv-game/src/nvse_actor.rs:125	
+GetNumItems	0	0	3	21	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2880	
+SetArmorArmorRating	0	0	3	21	NVSE	function	yes	crates/fnv-game/src/nvse_anh.rs:61	
+SetMaterialPropertyValue	0	0	3	21	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:832	
+SetJohnnyOnStopQuestEventHandler	0	0	3	17	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:384	
+TogglePipBoy	0	0	3	14	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg7.rs:375	
+Ar_CustomSort	0	0	3	13	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+GetNifBlockTranslation	0	0	3	13	ButcherPete	function	yes	crates/fnv-game/src/nif_blocks.rs:636	
+GetWeaponItemMod	0	0	3	13	NVSE	function	yes	crates/fnv-game/src/nvse_actor.rs:46	
+SetCombatDisabled	0	0	3	13	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:738	
+EnableTrigger	0	0	3	12	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:191	
+SetEquipmentSlotsMask	0	0	3	12	NVSE	function	yes	crates/fnv-game/src/nvse_plugins.rs:320	
+GetCalculatedWeaponDPS	0	0	3	11	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_gaps.rs:563	
+GetTexturePath	0	0	3	11	NVSE	function	yes	crates/fnv-game/src/nvse.rs:696	
+IsKeyDisabled	0	0	3	11	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:187	
+ToggleCraftingMessages	0	0	3	11	JIP	function	yes	crates/fnv-game/src/nvse_jip6.rs:382	
+GetGlobalTimeMultiplier	0	0	3	10	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:1422	
+GetHotkeyItem	0	0	3	10	FOSE1	function	yes	crates/fnv-game/src/nvse_other.rs:618	
+GetRightTrigger	0	0	3	10	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:172	
+SetObjectHealth	0	0	3	10	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:436	
+GetHitWeapon	0	0	3	9	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:464	
+WorldToScreen	0	0	3	9	JohnnyGuitar	function	yes	crates/fnv-script/src/vm.rs:3469	
+DisableTrigger	0	0	3	8	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:191	
+RefMapArraySetFloat	0	0	3	8	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+GetFirstRef	0	0	3	7	FOSE1	function	yes	crates/fnv-game/src/nvse_refs.rs:107	
+GetFoldersInFolder	0	0	3	7	LU	function	yes	crates/fnv-game/src/mod_files.rs:1323	
+GetGroundMaterial	0	0	3	7	JIP	function	yes	crates/fnv-game/src/nvse_jip13.rs:491	
+GetHitExtendedFlag	0	0	3	7	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:464	
+GetNextRef	0	0	3	7	FOSE1	function	yes	crates/fnv-game/src/nvse_refs.rs:134	
+GetPerkEntryCount	0	0	3	7	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:441	
+Sv_Erase	0	0	3	7	NVSE	function	yes	crates/fnv-script/src/vm.rs:2663	
+EquipMe	0	0	3	6	NVSE	function	yes	crates/fnv-game/src/nvse_items.rs:209	
+fatan2	0	0	3	6	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:215	
+GetBaseEffectArchetype	0	0	3	6	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_gaps.rs:353	
+GetEffectFlag	0	0	3	6	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:345	
+GetIsRagdolled	0	0	3	6	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:116	
+GetNthPerkEntryType	0	0	3	6	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:445	
+IsPlayable	0	0	3	6	NVSE	function	yes	crates/fnv-game/src/nvse_misc.rs:75	
+MoveToContainer	0	0	3	6	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:195	
+SetProjectileFlag	0	0	3	6	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:606	
+StewieGetValue	0	0	3	6	Tweaks	function	yes	crates/fnv-game/src/nvse_small.rs:588	
+ar_Cat	0	0	3	5	LU	function	yes	crates/fnv-script/src/vm.rs:3147	
+Ar_Filter	0	0	3	5	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+FakeScriptEvent	0	0	3	5	JIP	function	yes	crates/fnv-game/src/nvse_jip10.rs:484	
+GetAnimSequenceFrequency	0	0	3	5	JIP	function	yes	crates/fnv-game/src/nvse_jip14.rs:479	
+GetBipedIconPath	0	0	3	5	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:755	
+GetCellFlag	0	0	3	5	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1203	
+GetKeywordForms	0	0	3	5	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1190	
+GetOwner	0	0	3	5	FOSE1	function	yes	crates/fnv-game/src/nvse_refs.rs:150	
+GetRefs	0	0	3	5	NVSE	function	yes	crates/fnv-game/src/nvse_refs.rs:107	
+GetWeaponNumProjectiles	0	0	3	5	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:123	
+PlayAnimationPath	0	0	3	5	kNVSE	function	yes	crates/fnv-game/src/nvse_anim.rs:216	
+SetPlayerCurrentAmmoRounds	0	0	3	5	NVSE	function	yes	crates/fnv-game/src/nvse_gaps.rs:1184	
+CallWhile	0	0	3	4	NVSE	function	yes	crates/fnv-game/src/delayed.rs:80	
+GetEquipmentSlotsMask	0	0	3	4	NVSE	function	yes	crates/fnv-game/src/nvse_actor.rs:185	
+GetParentCellOwner	0	0	3	4	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:795	
+GetProjectileRefWeapon	0	0	3	4	JIP	function	yes	crates/fnv-game/src/nvse_proj.rs:174	
+GetWeaponIsAutomatic	0	0	3	4	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:521	
+IsQuestItem	0	0	3	4	FOSE1	function	yes	crates/fnv-game/src/nvse_misc.rs:74	
+SetGlobalVariable	0	0	3	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:413	
+SetProjectileRefSource	0	0	3	4	JIP	function	yes	crates/fnv-game/src/nvse_proj.rs:194	
+UnequipMe	0	0	3	4	NVSE	function	yes	crates/fnv-game/src/nvse_items.rs:209	
+ClearBit	0	0	3	3	NVSE	function	yes	crates/fnv-script/src/vm.rs:3255	
+DropAlt	0	0	3	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:707	
+ForceStopIdle	0	0	3	3	kNVSE	function	yes	crates/fnv-game/src/nvse_plugins.rs:536	
+GetAddedItemRefShowOff	0	0	3	3	ShowOff	function	yes	crates/fnv-game/src/nvse_showoff.rs:124	
+GetBaseEffectAV	0	0	3	3	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_gaps.rs:354	
+GetBaseEffectFlag	0	0	3	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:355	
+GetCombatDisabled	0	0	3	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:748	
+GetDestructionDataNumStages	0	0	3	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:516	
+GetFormRefs	0	0	3	3	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:793	
+GetIsLAA	0	0	3	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1418	
+GetMerchantContainer	0	0	3	3	LU	function	yes	crates/fnv-game/src/nvse_amata.rs:227	
+GetRightStickX	0	0	3	3	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:175	
+GetRightStickY	0	0	3	3	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:176	
+GetWeaponMinSpread	0	0	3	3	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:122	
+GetWeaponModel	0	0	3	3	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:426	
+IsComponentLoaded	0	0	3	3	JIP	function	yes	crates/fnv-game/src/ui_functions.rs:292	
+RefMapArrayGetType	0	0	3	3	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+SetWeight	0	0	2	272	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:436	
+GetINIFloatOrCreate_Cached	0	0	2	182	ShowOff	function	yes	crates/fnv-game/src/mod_files.rs:1102	
+LNSetName	0	0	2	98	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:374	
+SetBipedModelList	0	0	2	72	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:332	
+SetWeaponRequiredSkill	0	0	2	68	NVSE	function	yes	crates/fnv-game/src/nvse.rs:436	
+SetModINISetting	0	0	2	62	MCM	function	yes	crates/fnv-game/src/mod_files.rs:1280	
+ModExtraMiscStat	0	0	2	54	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_ttw.rs:154	
+SetCameraShakeNoHUDShudder	0	0	2	44	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip2.rs:456	
+ActorHasBaseFlag	0	0	2	42	ShowOff	function	yes	crates/fnv-game/src/nvse_plugins.rs:342	
+DispatchEventAlt	0	0	2	32	NVSE	function	yes	crates/fnv-script/src/vm.rs:3170	
+ClearArmorAltTexture	0	0	2	28	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:380	
+DisableNavMeshAlt	0	0	2	28	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1368	
+GetObjectEffect	0	0	2	26	FOSE1	function	yes	crates/fnv-game/src/nvse_actor.rs:190	
+GetBipedModelPath	0	0	2	24	NVSE	function	yes	crates/fnv-game/src/nvse.rs:799	
+SetPackageTargetReference	0	0	2	24	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:721	
+GetImageSpaceTrait	0	0	2	22	JIP	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+LogicalOr	0	0	2	22	FOSE1	function	yes	crates/fnv-script/src/vm.rs:3255	
+SetImageSpaceTrait	0	0	2	22	JIP	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+SetOptionalPatch	0	0	2	22	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1429	
+GetInventoryObject	0	0	2	21	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:575	
+Ar_ForEach	0	0	2	19	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+TestExpr	0	0	2	19	NVSE	function	yes	crates/fnv-script/src/vm.rs:3288	
+EnableNavMeshAlt	0	0	2	18	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1368	
+GetChildBlocks	0	0	2	18	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:635	
+SetControl	0	0	2	18	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:209	
+SetWeapon1stPersonModel	0	0	2	18	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:365	
+MoveToCell	0	0	2	17	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:439	
+SetLinkedReference	0	0	2	17	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:394	
+GetBodyPartData	0	0	2	16	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:502	
+GetBodyPartName	0	0	2	16	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:513	
+GetExtraMiscStat	0	0	2	16	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip2.rs:454	
+SetClimateSunGlareTexture	0	0	2	16	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:941	
+SetJohnnyOnStartQuestEventHandler	0	0	2	16	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:384	
+RefMapArrayGetNext	0	0	2	14	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+SetActorGravityMult	0	0	2	14	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:804	
+PushObject	0	0	2	12	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1324	
+SetGlobalValue	0	0	2	12	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:394	
+RefMapArrayGetFirst	0	0	2	11	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+GetClimateNthWeatherGlobal	0	0	2	10	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1217	
+GetSoundSourceFile	0	0	2	10	JIP	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+InitExtraMiscStat	0	0	2	10	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_ttw.rs:146	
+IsAnimSequencePlaying	0	0	2	10	kNVSE	function	yes	crates/fnv-game/src/nvse_anim.rs:274	
+SetClimateNightSkyModel	0	0	2	10	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:941	
+StringToRef	0	0	2	10	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:270	
+Ar_InsertRange	0	0	2	8	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+DeactivateAllHighlightsAlt	0	0	2	8	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg10.rs:423	
+GetClimateNumWeatherTypes	0	0	2	8	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1216	
+GetCurrentWeather	0	0	2	8	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:257	
+GetFallTimeElapsed	0	0	2	8	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1364	
+GetImageSpaceModTrait	0	0	2	8	JIP	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+GetProjectileFlag	0	0	2	8	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:313	
+RefMapArrayDestroy	0	0	2	8	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+RefMapArrayErase	0	0	2	8	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+SetArmorDT	0	0	2	8	NVSE	function	yes	crates/fnv-game/src/nvse.rs:436	
+SetSoundFlag	0	0	2	8	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1427	
+SetWeaponFlag	0	0	2	8	ShowOff	function	yes	crates/fnv-game/src/nvse_gaps.rs:520	
+SetWeaponSound	0	0	2	8	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:539	
+SetWeatherTraitNumeric	0	0	2	8	ButcherPete	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+SetWheelDisabled	0	0	2	8	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:158	
+StopSoundAlt	0	0	2	8	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_gaps.rs:1427	
+ForcePlayIdle	0	0	2	7	kNVSE	function	yes	crates/fnv-game/src/nvse_plugins.rs:527	
+SetRefName	0	0	2	7	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:730	
+AttachAshPileEx	0	0	2	6	JIP	function	yes	crates/fnv-game/src/nvse_ttw.rs:98	
+ForceWeaponJamAnim	0	0	2	6	ShowOff	function	yes	crates/fnv-game/src/nvse_showoff.rs:157	
+ftan	0	0	2	6	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:195	
+GetAnimationAttributes	0	0	2	6	kNVSE	function	yes	crates/fnv-game/src/nvse_knvse.rs:427	
+GetClimateNthWeatherType	0	0	2	6	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1217	
+GetCurrentClimate	0	0	2	6	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:908	
+GetNPCHeight	0	0	2	6	NVSE	function	yes	crates/fnv-game/src/nvse.rs:724	
+GetProjectileTraitNumeric	0	0	2	6	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:313	
+IsAttacking	0	0	2	6	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1405	
+MarkActivatorAshPile	0	0	2	6	JIP	function	yes	crates/fnv-game/src/nvse_ttw.rs:85	
+RefMapArrayGetKeys	0	0	2	6	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+RefMapArrayGetRef	0	0	2	6	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+RefreshCurrentClimate	0	0	2	6	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:909	
+SetAnimTextKeys	0	0	2	6	kNVSE	function	yes	crates/fnv-game/src/nvse_knvse.rs:326	
+WeaponHasFlag	0	0	2	6	ShowOff	function	yes	crates/fnv-game/src/nvse_gaps.rs:520	
+GetNthPerkEntryFunction	0	0	2	5	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:465	
+RefMapArrayGetSize	0	0	2	5	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+SetProjectileExplosion	0	0	2	5	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:627	
+Sv_Length	0	0	2	5	NVSE	function	yes	crates/fnv-script/src/vm.rs:2550	
+Ar_Copy	0	0	2	4	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+Ar_SortAlpha	0	0	2	4	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+GetAmmoTraitNumeric	0	0	2	4	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:313	
+GetCellImageSpace	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1211	
+GetMaterialPropertyValue	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:823	
+GetMouseButtonPress	0	0	2	4	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:169	
+GetNifBlockScale	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nif_blocks.rs:635	
+GetRunSpeed	0	0	2	4	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg9.rs:433	
+GetWeaponSound	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:539	
+HoldControl	0	0	2	4	JIP	function	yes	crates/fnv-game/src/script_input.rs:215	
+IsControlDisabled	0	0	2	4	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:198	
+IsCrimeOrEnemy	0	0	2	4	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip3.rs:160	
+IsInCombatWith	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:803	
+IsMusicPlaying	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1310	
+IsNight	0	0	2	4	ShowOff	function	yes	crates/fnv-game/src/nvse_gaps.rs:1229	
+RefMapArrayGetFloat	0	0	2	4	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+RefMapArraySetRef	0	0	2	4	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+ReleaseControl	0	0	2	4	JIP	function	yes	crates/fnv-game/src/script_input.rs:215	
+SetArmorAudioTemplate	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:958	
+SetBaseForm	0	0	2	4	LU	function	yes	crates/fnv-game/src/nvse_lu3.rs:281	
+SetItemRefCurrentHealth	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1161	
+SetMusicState	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nvse_ttw.rs:120	
+SetNthPerkEntryValue2	0	0	2	4	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:151	
+SetOnHealthDamageEventHandler	0	0	2	4	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+SetStickDisabled	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:204	
+SetWorldspaceClimate	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:899	
+SetWorldspaceImagespace	0	0	2	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1129	
+ToggleDisableSaves	0	0	2	4	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg7.rs:269	
+TTW_ShowGeneProjector	0	0	2	4	TTW	function	yes	crates/fnv-game/src/nvse_small.rs:577	
+ApplyEasing	0	0	2	3	ShowOff	function	yes	crates/fnv-game/src/nvse_plugins.rs:573	
+AuxiliaryVariableSetFromArray	0	0	2	3	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+CrippleLimb	0	0	2	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:644	
+GetNthDefaultForm	0	0	2	3	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:418	
+GetPCDetectionState	0	0	2	3	JIP	function	yes	crates/fnv-game/src/nvse_jip4.rs:548	
+GetRecipeInputForms	0	0	2	3	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:154	
+GetRecipeSubcategory	0	0	2	3	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:158	
+IsFleeing	0	0	2	3	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:230	
+SetEquippedCurrentHealth	0	0	2	3	FOSE1	function	yes	crates/fnv-game/src/nvse_items.rs:125	
+SetOnRagdollEventHandler	0	0	2	3	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+SetPersistent	0	0	2	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:640	
+ToggleNoHealthReset	0	0	2	3	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:167	
+BaseGetItemCount	0	0	2	2	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:167	
+DonnerReedKuruParty	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_ttw.rs:112	
+DropMeAlt	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:181	
+GetActorBaseFlagsHigh	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse.rs:754	
+GetActorBaseFlagsLow	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse.rs:754	
+GetActorProcessingLevel	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:635	
+GetActorValueAlt	0	0	2	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:198	
+GetAmmoProjectile	0	0	2	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:533	
+GetAngleEx	0	0	2	2	JIP	function	yes	crates/fnv-script/src/vm.rs:3441	
+GetBaseItems	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1058	
+GetCurrentQuestObjectiveTeleportLinks	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:565	
+GetCustomMapMarker	0	0	2	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_gaps.rs:1055	
+GetDialogueSpeaker	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse_actor.rs:205	
+GetDroppedRefs	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:830	
+GetExplosionFlag	0	0	2	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:313	
+GetExplosionHitDamage	0	0	2	2	ShowOff	function	yes	crates/fnv-game/src/nvse_showoff.rs:127	
+GetFirstRefForItem	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse_actor.rs:115	
+GetHardcoreTracking	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1080	
+GetIdleAnimPath	0	0	2	2	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:139	
+GetIsPoison	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:841	
+GetKeyPress	0	0	2	2	FOSE1	function	yes	crates/fnv-game/src/script_input.rs:169	
+GetLNVersion	0	0	2	2	LU	function	yes	crates/fnv-script/src/vm/jip.rs:295	
+GetNifBlockTranslationAlt	0	0	2	2	JIP	function	yes	crates/fnv-script/src/vm.rs:3463	
+GetNthModName	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse.rs:687	
+GetObjectDimensions	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:812	
+GetPlayerPerks	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:825	
+GetQuestFailed	0	0	2	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:216	
+GetRace	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse.rs:672	
+GetRaceFlag	0	0	2	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:220	
+GetRandomInRange	0	0	2	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:238	
+GetRefVariable	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse.rs:601	
+GetScopeModelPath	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:755	
+GetSelfModIndex	0	0	2	2	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:176	
+GetTerrainHeight	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1387	
+GetWeaponActionPoints	0	0	2	2	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:101	
+GetWeaponAnimShotsPerSec	0	0	2	2	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:107	
+GetWeaponLongBursts	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse.rs:521	
+GetWeaponProjectile	0	0	2	2	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:124	
+GetWeatherTraitNumeric	0	0	2	2	ButcherPete	function	yes	crates/fnv-game/src/nvse_traits.rs:195	
+HighlightBodyPartAlt	0	0	2	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg10.rs:414	
+HoldKey	0	0	2	2	FOSE1	function	yes	crates/fnv-game/src/nvse_rest.rs:145	
+IsArmorAddon	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:846	
+IsPersistent	0	0	2	2	FOSE1	function	yes	crates/fnv-game/src/nvse_other.rs:480	
+ListAddList	0	0	2	2	ShowOff	function	yes	crates/fnv-game/src/nvse_plugins.rs:480	
+RemoveScopeModelPath	0	0	2	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg10.rs:359	
+ResetFallTime	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_jip11.rs:419	
+SetActorBaseFlagsLow	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse_plugins.rs:401	
+SetActorVelocity	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_jip13.rs:397	
+SetAngleEx	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_jip13.rs:675	
+SetDetonationTimer	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_jip14.rs:443	
+SetExplosionFlag	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1032	
+SetExplosionHitDamage	0	0	2	2	ShowOff	function	yes	crates/fnv-game/src/nvse_showoff.rs:128	
+SetExplosionTraitForm	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1016	
+SetInteractionDisabled	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:882	
+SetNPCHeight	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse_plugins.rs:411	
+SetOnCrippledLimbEventHandler	0	0	2	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+SetOnFireWeaponEventHandler	0	0	2	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+SetOnLocationDiscoverEventHandler	0	0	2	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+SetPickupSound	0	0	2	2	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:258	
+SetPutdownSound	0	0	2	2	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:258	
+SetScopeModelPath	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:769	
+SetTerminalUIModel	0	0	2	2	JIP	function	yes	crates/fnv-game/src/nvse_ttw.rs:130	
+SetWeaponFlags2	0	0	2	2	NVSE	function	yes	crates/fnv-game/src/nvse.rs:436	
+SortFormsByType	0	0	2	2	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:462	
+TTW_GetPlugins	0	0	2	2	TTW	function	yes	crates/fnv-game/src/nvse_small.rs:555	
+TypeOf	0	0	2	2	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+SetBaseKarma	0	0	1	148	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:326	
+SetActorVoiceType	0	0	1	142	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:301	
+ModBaseActorValue	0	0	1	79	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:59	
+SetHair	0	0	1	46	FOSE1	function	yes	crates/fnv-game/src/nvse_amata.rs:76	
+SetOnQuestStageEventHandler	0	0	1	43	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+SetHardcoreStageThreshold	0	0	1	32	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:288	
+SetHairColor	0	0	1	26	NVSE	function	yes	crates/fnv-game/src/nvse_amata.rs:82	
+SetNameEx	0	0	1	23	NVSE	function	yes	crates/fnv-script/src/vm.rs:3321	
+ForceCrouch	0	0	1	22	ITR	function	yes	crates/fnv-game/src/nvse_itr1.rs:367	
+AuxTimerStart	0	0	1	20	ShowOff	function	yes	crates/fnv-game/src/nvse_jip2.rs:459	
+Ar_BadStringIndex	0	0	1	15	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+SetPerkLevel	0	0	1	14	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1008	
+SetMapMarkerRep	0	0	1	12	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:304	
+SetReferenceFlag	0	0	1	12	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:411	
+Sv_GetChar	0	0	1	12	NVSE	function	yes	crates/fnv-script/src/vm.rs:2742	
+GetAmmoSpeed	0	0	1	11	NVSE	function	yes	crates/fnv-game/src/nvse.rs:558	
+AuxTimerTimeLeft	0	0	1	9	ShowOff	function	yes	crates/fnv-game/src/nvse_jip2.rs:459	
+HasPerkRank	0	0	1	9	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:182	
+RefToString	0	0	1	8	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:280	
+SetOnAuxTimerStopHandler	0	0	1	8	ShowOff	function	yes	crates/fnv-game/src/nvse_showoff.rs:136	
+SetQuestItem	0	0	1	8	FOSE1	function	yes	crates/fnv-game/src/nvse_items.rs:182	
+SetLeveledListFlags	0	0	1	7	LU	function	yes	crates/fnv-game/src/nvse_leveled.rs:160	
+TogglePlayerSneaking	0	0	1	7	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1285	
+ToggleTeammateKillable	0	0	1	7	JIP	function	yes	crates/fnv-game/src/nvse_amata.rs:148	
+EnablePlayerControlsAltEx	0	0	1	6	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:579	
+NX_GetEVFo	0	0	1	6	NX	function	yes	crates/fnv-game/src/nvse_nx.rs:150	
+RemoveFormFromFormList	0	0	1	6	ShowOff	function	yes	crates/fnv-game/src/nvse_plugins.rs:286	
+SetEquippedWeaponModFlags	0	0	1	6	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:822	
+SetPackageFlag	0	0	1	6	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:986	
+SetRefVariable	0	0	1	6	NVSE	function	yes	crates/fnv-game/src/nvse.rs:601	
+SetWeaponProjectile	0	0	1	6	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:436	
+SwapTextureEx	0	0	1	6	JIP	function	yes	crates/fnv-game/src/nvse_jip14.rs:411	
+AuxTimerStop	0	0	1	5	ShowOff	function	yes	crates/fnv-game/src/nvse_jip2.rs:459	
+DisablePlayerControlsAltEx	0	0	1	5	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:579	
+DismemberLimb	0	0	1	5	JIP	function	yes	crates/fnv-game/src/nvse_jip14.rs:337	
+HasVariable	0	0	1	5	NVSE	function	yes	crates/fnv-game/src/nvse.rs:601	
+ListAddArray	0	0	1	5	ShowOff	function	yes	crates/fnv-game/src/nvse_plugins.rs:480	
+PickFromList	0	0	1	5	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:833	
+RemoveModLocalData	0	0	1	5	NVSE	function	yes	crates/fnv-game/src/nvse_data.rs:57	
+Ar_Insert	0	0	1	4	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+fcos	0	0	1	4	LU	function	yes	crates/fnv-script/src/vm/jip.rs:195	
+GetActivatorRadioStation	0	0	1	4	LU	function	yes	crates/fnv-game/src/nvse_lutana.rs:570	
+GetCurrentPackage	0	0	1	4	NVSE	function	yes	crates/fnv-game/src/nvse.rs:781	
+GetEquippedWeaponType	0	0	1	4	ShowOff	function	yes	crates/fnv-game/src/nvse_plugins.rs:575	
+GetIngestibleFlag	0	0	1	4	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:187	
+GetPerkLevel	0	0	1	4	LU	function	yes	crates/fnv-game/src/nvse_gaps.rs:1004	
+GetThresholdedActorValue	0	0	1	4	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:204	
+ListReplaceForm	0	0	1	4	FOSE1	function	yes	crates/fnv-game/src/nvse_misc.rs:200	
+SetActivatorWaterType	0	0	1	4	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:441	
+SetMapMarkerName	0	0	1	4	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:453	
+SetPerkFlag	0	0	1	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:422	
+ToggleFirstPerson	0	0	1	4	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1281	
+AddPackageAt	0	0	1	3	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:660	
+fsin	0	0	1	3	LU	function	yes	crates/fnv-script/src/vm/jip.rs:195	
+GetContainerRespawns	0	0	1	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:865	
+GetNifBlockRotation	0	0	1	3	ButcherPete	function	yes	crates/fnv-game/src/nif_blocks.rs:636	
+GetRepairList	0	0	1	3	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:693	
+LeveledListReplaceForm	0	0	1	3	LU	function	yes	crates/fnv-game/src/nvse_leveled.rs:188	
+Remap	0	0	1	3	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:241	
+SetActorTiltAngle	0	0	1	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1158	
+SetModelPathEx	0	0	1	3	NVSE	function	yes	crates/fnv-script/src/vm.rs:3321	
+SetNthEffectBase	0	0	1	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:326	
+SetTextInputExtendedProps	0	0	1	3	JIP	function	yes	crates/fnv-game/src/nvse_jip12.rs:710	
+SetWeaponRefModFlags	0	0	1	3	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1161	
+Console	0	0	1	2	LU	function	yes	crates/fnv-game/src/nvse_console.rs:29	
+EquipItemData	0	0	1	2	LU	function	yes	crates/fnv-game/src/nvse_lu3.rs:296	
+FreezeTime	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:398	
+GetAlwaysRun	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_plugins.rs:238	
+GetAnglesBetweenPoints	0	0	1	2	JIP	function	yes	crates/fnv-script/src/vm.rs:3447	
+GetArrayVariable	0	0	1	2	NVSE	function	yes	crates/fnv-game/src/nvse.rs:601	
+GetAttackDamage	0	0	1	2	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:98	
+GetDebugModeState	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:272	
+GetDestructionDataHealth	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:852	
+GetFlagsHigh	0	0	1	2	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:791	
+GetFollowers	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:830	
+GetIsItem	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:848	
+GetMineArmed	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1360	
+GetModLocalData	0	0	1	2	NVSE	function	yes	crates/fnv-game/src/nvse_data.rs:55	
+GetNthLevItemLevel	0	0	1	2	LU	function	yes	crates/fnv-game/src/nvse_leveled.rs:123	
+GetNthPerkEntryValue2	0	0	1	2	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:151	
+GetNumLevItems	0	0	1	2	LU	function	yes	crates/fnv-game/src/nvse_leveled.rs:119	
+GetProjectileExplosion	0	0	1	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:533	
+GetRecipeCategory	0	0	1	2	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:158	
+GetRecipeMenuCategory	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_jip12.rs:641	
+GetReferenceFlag	0	0	1	2	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:411	
+GetStaticForm	0	0	1	2	PP	function	yes	crates/fnv-game/src/nvse_pp.rs:538	
+HasExtendedMods	0	0	1	2	PP	function	yes	crates/fnv-game/src/nvse_pp.rs:648	
+IsAiming	0	0	1	2	ShowOff	function	yes	crates/fnv-game/src/nvse_plugins.rs:580	
+IsBlockingOrAiming	0	0	1	2	ShowOff	function	yes	crates/fnv-game/src/nvse_plugins.rs:580	
+IsPCInCombat	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1411	
+IsRaceInList	0	0	1	2	LU	function	yes	crates/fnv-game/src/nvse_jip3.rs:230	
+ListReplaceNthForm	0	0	1	2	FOSE1	function	yes	crates/fnv-game/src/nvse_misc.rs:213	
+RefMapArraySetString	0	0	1	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+RefMapArrayValidate	0	0	1	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+RemoveScript	0	0	1	2	FOSE1	function	yes	crates/fnv-game/src/nvse_other.rs:506	
+SetAlwaysRun	0	0	1	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:232	
+SetCurrentAmmoRounds	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1179	
+SetImpactDataModel	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1117	
+SetImpactDataSetForm	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1097	
+SetINIString	0	0	1	2	LU	function	yes	crates/fnv-game/src/mod_files.rs:1019	
+SetJohnnyOnAddPerkEventHandler	0	0	1	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_gaps.rs:402	
+SetJohnnyOnCrosshairEventHandler	0	0	1	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg8.rs:427	
+SetJohnnyOnRemovePerkEventHandler	0	0	1	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_gaps.rs:402	
+SetJohnnyOnSettingsUpdateEventHandler	0	0	1	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg8.rs:428	
+SetNthDefaultForm	0	0	1	2	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:422	
+SetOnCriticalHitEventHandler	0	0	1	2	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+SetPosEx	0	0	1	2	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1138	
+SetWeaponAttackAnimation	0	0	1	2	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:436	
+SetWeaponFlags1	0	0	1	2	NVSE	function	yes	crates/fnv-game/src/nvse.rs:436	
+TempCloneForm	0	0	1	2	FOSE1	function	yes	crates/fnv-game/src/nvse_data.rs:102	
+TuneRadioRef	0	0	1	2	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg8.rs:574	
+Ar_Dump	0	0	1	1	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+Ar_Range	0	0	1	1	NVSE	function	yes	crates/fnv-script/src/vm.rs:3147	
+CallForSeconds	0	0	1	1	NVSE	function	yes	crates/fnv-game/src/delayed.rs:78	
+ClearHotkey	0	0	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:618	
+ClearJIPSavedData	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip10.rs:410	
+con_SetGameSetting	0	0	1	1	FOSE1	function	yes	crates/fnv-game/src/nvse_console.rs:63	
+Con_TFC	0	0	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_console.rs:71	
+Con_ToggleMenus	0	0	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_console.rs:72	
+EquippedWeaponHasModType	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip8.rs:495	
+FailQuest	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:130	
+ForceCombatTarget	0	0	1	1	ITR	function	yes	crates/fnv-game/src/nvse_itr2.rs:870	
+GenericAddForm	0	0	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_lists.rs:141	
+GetActivatorSoundActivate	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:273	
+GetActorLightAmount	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip11.rs:315	
+GetActorTemplateFlag	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_jip3.rs:211	
+GetActorVoiceType	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip2.rs:301	
+GetArmourPenetrated	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip11.rs:537	
+GetAvailableRadios	0	0	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_gaps.rs:1340	
+GetCalculatedSpread	0	0	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg9.rs:449	
+GetCallingScript	0	0	1	1	NVSE	function	yes	crates/fnv-script/src/vm.rs:3296	
+GetCameraTranslation	0	0	1	1	JohnnyGuitar	function	yes	crates/fnv-script/src/vm.rs:3469	
+GetCrosshairRefEx	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_other.rs:393	
+GetDebugMode	0	0	1	1	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2810	
+GetDefaultMessageTime	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:194	
+GetDetectingActors	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:830	
+GetEncumbranceRate	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1074	
+GetEquippedData	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:422	
+GetExplosionTraitForm	0	0	1	1	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:313	
+GetExplosionTraitNumeric	0	0	1	1	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:313	
+GetFirstRefInCell	0	0	1	1	FOSE1	function	yes	crates/fnv-game/src/nvse_refs.rs:107	
+GetImpactDataSet	0	0	1	1	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:415	
+GetINISectionNames	0	0	1	1	LU	function	yes	crates/fnv-game/src/mod_files.rs:1094	
+GetIsImmobile	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:224	
+GetIsPlayerOverencumbered	0	0	1	1	ShowOff	function	yes	crates/fnv-game/src/nvse_plugins.rs:582	
+GetLeveledActorBase	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1048	
+GetLoadedType	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_jip3.rs:341	
+GetMapMarkerRep	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:299	
+GetNifBlockRotationAlt	0	0	1	1	JIP	function	yes	crates/fnv-script/src/vm.rs:3463	
+GetNoUnequip	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_plugins.rs:439	
+GetNthPackage	0	0	1	1	NVSE	function	yes	crates/fnv-game/src/nvse.rs:764	
+GetNumLoadedMods	0	0	1	1	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:688	
+GetOwnerOfCell	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:983	
+GetP2PRayCastRange	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1297	
+GetPackageFlag	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:986	
+GetParentCellOwningFactionRequiredRank	0	0	1	1	FOSE1	function	yes	crates/fnv-game/src/nvse_other.rs:467	
+GetPCLastExteriorDoor	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:142	
+GetPCMovedCell	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:145	
+GetPlayerControlsDisabledAltEx	0	0	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:597	
+GetPointRayCastPos	0	0	1	1	JIP	function	yes	crates/fnv-script/src/vm.rs:3448	
+GetProjectileRefDamage	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_proj.rs:170	
+GetProjectileRefImpactMaterial	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_proj.rs:179	
+GetRayCastPos	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:313	
+GetRayCastRef	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:313	
+GetReticlePosAlt	0	0	1	1	JIP	function	yes	crates/fnv-script/src/vm.rs:3446	
+GetReticleRange	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1398	
+GetSequenceAnimGroup	0	0	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg_nif.rs:225	
+GetSkeletonModel	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:982	
+GetTempEffects	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip3.rs:367	
+GetTFC	0	0	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_other.rs:489	
+GetVector3DDistance	0	0	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_plugins.rs:245	
+GetWeaponAmmoUse	0	0	1	1	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:100	
+GetWeaponAnimJamTime	0	0	1	1	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:104	
+GetWeaponClipRounds	0	0	1	1	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:97	
+GetWeaponMaxRange	0	0	1	1	FOSE1	function	yes	crates/fnv-game/src/nvse.rs:120	
+HolsterWeapon	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_hud.rs:189	
+IsClonedForm	0	0	1	1	FOSE1	function	yes	crates/fnv-game/src/nvse_data.rs:118	
+IsCompassHostile	0	0	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip3.rs:119	
+IsHostilesNearby	0	0	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jip3.rs:122	
+IsMobile	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1053	
+IsWeaponRanged	0	0	1	1	ShowOff	function	yes	crates/fnv-game/src/nvse_plugins.rs:588	
+MoveToReticle	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip13.rs:619	
+NX_GetEVFl	0	0	1	1	NX	function	yes	crates/fnv-game/src/nvse_nx.rs:149	
+PushActorNoRagdoll	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip13.rs:563	
+ReadArrayFromFile	0	0	1	1	JIP	function	yes	crates/fnv-game/src/mod_files.rs:918	
+RefMapArrayGetString	0	0	1	1	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:890	
+RefreshIdle	0	0	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg10.rs:479	
+ReleaseButton	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_jip2.rs:184	
+RemoveAllItemsShowOff	0	0	1	1	ShowOff	function	yes	crates/fnv-game/src/nvse_showoff5.rs:654	
+RemoveMeIR	0	0	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_items.rs:198	
+RewardXPExact	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_plugins.rs:506	
+RunScriptSnippet	0	0	1	1	JIP	function	yes	crates/fnv-script/src/vm.rs:3057	
+SaveHotkeys	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_lu2.rs:184	
+SetDebugMode	0	0	1	1	FOSE1	function	yes	crates/fnv-script/src/vm.rs:2822	
+SetEquippedData	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_lu3.rs:305	
+SetHotkey	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_lu2.rs:171	
+SetIdleLoopTimes	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_jip8.rs:529	
+SetJohnnyOnRadioPostSoundAttachEventHandler	0	0	1	1	JohnnyGuitar	function	yes	crates/fnv-game/src/nvse_jg8.rs:430	
+SetModLocalData	0	0	1	1	NVSE	function	yes	crates/fnv-game/src/nvse_data.rs:50	
+SetNthLevItemLevel	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_leveled.rs:208	
+SetOnProcessLevelChangeEventHandler	0	0	1	1	JohnnyGuitar	function	yes	crates/fnv-script/src/vm/jip.rs:374	
+SetProjectileRefSpeedMult	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_proj.rs:182	
+SetRecipeSubcategory	0	0	1	1	LU	function	yes	crates/fnv-game/src/nvse_plugins.rs:266	
+SetWeaponShellCasingModel	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:1117	
+SetWorldspaceFlag	0	0	1	1	JIP	function	yes	crates/fnv-game/src/nvse_gaps.rs:911	
+sv_Percentify	0	0	1	1	NVSE	function	yes	crates/fnv-script/src/vm.rs:2690	
+sv_RegexReplace	0	0	1	1	JIP	function	yes	crates/fnv-script/src/vm/jip.rs:545	
+sv_ToLower	0	0	1	1	NVSE	function	yes	crates/fnv-script/src/vm.rs:2688	
+WriteArrayToFile	0	0	1	1	JIP	function	yes	crates/fnv-game/src/mod_files.rs:886	

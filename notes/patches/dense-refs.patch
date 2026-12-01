@@ -1,0 +1,604 @@
+# Patch sketches for the dense-reference case (NVForever, Apple/Metal)
+#
+# NOT BUILT, NOT TESTED, NOT APPLIED. Hunk line numbers are approximate (from
+# engine/nvforever/src at the time of writing, branch exp-shipped-bugs) and the diffs are
+# meant to be re-cut against main. No tracked file was modified.
+#
+# Companion: reports/dense-refs.md. Ranked by the report's §5:
+#   H1  Bevy's two-phase GPU occlusion culling on the main view (first)
+#   O1  honour the authored outdoor occlusion planes (inset rectangle, min depth)
+#   O2  let rooms/planes find the free camera (makes O1 measurable at all)
+#   L1  structure LOD: a loaded cell beyond a distance draws its object-LOD segment,
+#       its references stay as shadow-only casters (SHADOW_LAYER)
+#   B1  window reference budget: the object distance becomes adaptive
+#   I1  synthesized occluders for interiors with no rooms, portals or planes
+#
+# Benchmark to judge them: NVDLC03BigMT, grid (2,-4), --pos 8192,-16384,0,
+# --sun-shadows --graphics enhanced --size 1280x800 (17.0 ms, 3,994 refs in the ring).
+
+
+# =============================================================================
+# H1. main.rs: Bevy's own two-phase occlusion culling on the main view
+# =============================================================================
+#
+# The plugin is already registered by RenderPlugin (vendor/bevy_render/src/lib.rs:417);
+# the component is vendor/bevy_render/src/occlusion_culling/mod.rs:44-84. The only hard
+# requirement is a DepthPrepass, which the camera already has for water
+# (main.rs:2173-2174). On by default, with --no-occlusion-culling and a cycle aid so the
+# A/B happens inside one process (the shape of rooms.rs:210-220).
+#
+# Shadow cascades: DirectionalLight::occlusion_culling (vendor/bevy_pbr/src/render/
+# light.rs:129, used at :2066-2095) gives each cascade a subview with its own depth
+# pyramid. At the benchmark, 2,830 refs are in the third cascade, so this is where the
+# shadow-side win is; but it also costs a pyramid per cascade, hence its own flag and
+# its own measurement.
+
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@
+     /// Use the occlusion planes of exterior cells too (off by default: some poke out of
+     /// their walls and would hide what is seen over them; occlusion.rs).
+     #[arg(long)]
+     occlusion_planes_outdoors: bool,
++    /// No two-phase GPU occlusion culling on the main view (bevy_render
++    /// `occlusion_culling`; dense-refs.md §5 H1).
++    #[arg(long)]
++    no_occlusion_culling: bool,
++    /// Occlusion-cull the sun's shadow cascades too (one depth pyramid per cascade).
++    #[arg(long, requires = "sun_shadows")]
++    occlusion_culling_shadows: bool,
+@@
+-fn setup(mut commands: Commands, start: Res<StartPose>) {
++fn setup(mut commands: Commands, start: Res<StartPose>, args: Res<Args>) {
+     let pos = game_to_bevy().transform_point(start.position);
+     let (yaw, pitch) = (-start.heading.to_radians(), start.pitch.to_radians());
+     let cam = commands.spawn((
+         Camera3d::default(),
+         Projection::Perspective(PerspectiveProjection {
+             fov: vertical_fov(start.fov),
+             far: sky::OUTDOOR_FAR,
+             near: 5.0,
+             ..default()
+         }),
+         Transform::from_translation(pos).with_rotation(Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0)),
+         FlyCam { yaw, pitch, speed: 800.0 },
+         start.msaa,
+         imagespace::ImageSpaceGrade::default(),
+         sky::initial_fog(),
+         // Water reads the depth of what lies behind it (water.rs).
+         bevy::core_pipeline::prepass::DepthPrepass,
+         // The world, the water (which the reflection camera leaves out), the player's
+         // first-person arms and seen body, and the impact decals (which need this
+         // camera's prepass).
+         bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER]),
+     )).id();
++    // Two-phase occlusion culling (dense-refs.md §5 H1): the early prepass draws last
++    // frame's visible set, a depth pyramid proves which instances are wholly hidden, and
++    // the late prepass draws the rest, so hidden ones are never transformed. Bevy's docs
++    // say to enable it only where measured (vendor/.../occlusion_culling/mod.rs:60-62),
++    // which is what NVF_PLAY_TEST_OCCLUSION_CULLING_CYCLE is for.
++    if !args.no_occlusion_culling {
++        commands.entity(cam).insert(bevy::render::occlusion_culling::OcclusionCulling);
++    }
+     if start.play {
+         commands.entity(cam).insert(nvf_play::PlayerCamera);
+     }
++
++--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@
+     .add_systems(Update, (sky::tell_sky_colors.after(sky::update_sky)))
++    .add_systems(Update, occlusion_culling_aid)
+@@
++/// `NVF_PLAY_TEST_OCCLUSION_CULLING_CYCLE=<seconds>`: turn the main view's occlusion
++/// culling off and on every that many seconds of real time, so both frame times are in
++/// one run (rooms.rs's aids work the same way).
++fn occlusion_culling_aid(
++    time: Res<Time<Real>>,
++    mut commands: Commands,
++    cams: Query<(Entity, Has<bevy::render::occlusion_culling::OcclusionCulling>), With<Camera3d>>,
++    mut told: Local<Option<bool>>,
++) {
++    let Ok(secs) = std::env::var("NVF_PLAY_TEST_OCCLUSION_CULLING_CYCLE").map(|v| v.trim().parse::<f32>().unwrap_or(0.0)) else { return };
++    if secs <= 0.0 {
++        return;
++    }
++    let on = (time.elapsed_secs() / secs) as u64 % 2 == 0;
++    if *told == Some(on) {
++        return;
++    }
++    *told = Some(on);
++    for (e, has) in &cams {
++        if on && !has {
++            commands.entity(e).insert(bevy::render::occlusion_culling::OcclusionCulling);
++        } else if !on && has {
++            commands.entity(e).remove::<bevy::render::occlusion_culling::OcclusionCulling>();
++        }
++    }
++    info!("occlusion culling: {} (test aid)", if on { "on" } else { "off" });
++}
++
++// and where the sun is set up (sky.rs:1483-1494), for --occlusion-culling-shadows:
++//     if opts.occlusion_culling_shadows {
++//         sun.insert((DirectionalLight { occlusion_culling: true, ..light }, ...));
++//     }
++// (`DirectionalLight::occlusion_culling`, vendor/bevy_pbr/src/render/light.rs:129.)
+
+
+# =============================================================================
+# O1 + O2. occlusion.rs / rooms.rs: honour the authored planes, safely
+# =============================================================================
+#
+# Today: exteriors only with --occlusion-planes-outdoors (rooms.rs:338-360, main.rs:325),
+# because an exterior plane can stand outside the wall it describes — at Primm plane
+# 0x00177B3D pokes 88 units above its retaining wall and hid a roof sign seen over it
+# (occlusion.rs:22-30). Two guards make the authored data usable:
+#
+#   1. inset the rectangle before building the shadow volume, so a silhouette that is
+#      bigger than its wall cannot hide what is seen past the wall's edge;
+#   2. require a minimum depth behind the plane, so the wall's own thickness (and what
+#      shares it) is never hidden.
+#
+# Both are engine choices to validate with screenshots (Primm 0x00177B3D, Road01,
+# RoadTunnel); --no-occlusion-planes still turns everything off.
+
+--- a/engine/nvforever/src/occlusion.rs
++++ b/engine/nvforever/src/occlusion.rs
+@@
+ /// An eye closer to a plane than this (game units) is taken as on it: the plane hides
+ /// nothing [engineering choice].
+ pub const EYE_MIN: f32 = 1.0;
++
++/// How much the plane's rectangle is shrunk on its two wide axes before it is used as an
++/// occluder (game units) [engineering choice, dense-refs.md §3.2]: the authored planes may
++/// be larger than the wall they describe (Primm's 0x00177B3D stands 88 units proud of its
++/// retaining wall), so the silhouette is inset before it may hide anything.
++pub const PLANE_INSET: f32 = 96.0;
++
++/// How far behind a plane a mesh's nearest corner must be for the plane to hide it (game
++/// units) [engineering choice]: keeps the wall that owns the plane, and what shares its
++/// thickness, drawn.
++pub const MIN_BEHIND: f32 = 64.0;
+@@ impl Plane {
+     /// The plane of a primitive at `center`, turned by `rot`, with half extents `half`
+     /// (the thin axis left out, as a portal's).
+     pub fn new(id: u32, center: Vec3, rot: Mat3, half: Vec3) -> Plane {
+         let c = crate::rooms::portal_corners(center, rot, half);
+         let corners = [c[0], c[1], c[2], c[3]];
+         let normal = (corners[1] - corners[0]).cross(corners[3] - corners[0]).normalize_or_zero();
+         Plane { id, center, corners, normal }
+     }
+@@ impl Plane {
+     pub fn shadow_from(&self, eye: Vec3) -> Option<Shadow> {
+         if self.normal == Vec3::ZERO {
+             return None;
+         }
+         let s = self.normal.dot(eye - self.center);
+         if s.abs() < EYE_MIN {
+             return None;
+         }
+         // The far side: away from the eye.
+         let far = if s > 0.0 { -self.normal } else { self.normal };
++        // The silhouette, inset: a rectangle bigger than its wall may not hide what is
++        // seen past the wall (dense-refs.md §3.2).
++        let corners = inset_corners(self.corners, PLANE_INSET);
+         let mut sides = [(Vec3::ZERO, 0.0); 4];
+         for (i, side) in sides.iter_mut().enumerate() {
+-            let a = self.corners[i] - eye;
+-            let b = self.corners[(i + 1) % 4] - eye;
++            let a = corners[i] - eye;
++            let b = corners[(i + 1) % 4] - eye;
+             let mut m = a.cross(b);
+             if m.dot(self.center - eye) < 0.0 {
+                 m = -m;
+             }
+             *side = (m, m.dot(eye));
+         }
+-        Some(Shadow { far: (far, far.dot(self.center)), sides })
++        // At least MIN_BEHIND behind the plane, not merely behind it.
++        Some(Shadow { far: (far, far.dot(self.center) + MIN_BEHIND), sides })
+     }
+ }
++
++/// A rectangle's corners shrunk by `inset` along its edges, towards its centre (a corner
++/// moves in along both its edges; an edge shorter than twice the inset is halved).
++pub(crate) fn inset_corners(c: [Vec3; 4], inset: f32) -> [Vec3; 4] {
++    let mut out = c;
++    for i in 0..4 {
++        let prev = c[(i + 3) % 4] - c[i];
++        let next = c[(i + 1) % 4] - c[i];
++        let s = |e: Vec3| e.clamp_length_max(e.length() * 0.5).normalize_or_zero() * inset.min(e.length() * 0.5);
++        out[i] = c[i] + s(prev) + s(next);
++    }
++    out
++}
++
++#[cfg(test)]
++mod inset_tests {
++    use super::*;
++    #[test]
++    fn an_inset_rectangle_is_smaller_and_a_plane_still_hides_behind_it() {
++        let c = [Vec3::new(1.0, -100.0, -50.0), Vec3::new(1.0, -100.0, 50.0), Vec3::new(1.0, 100.0, 50.0), Vec3::new(1.0, 100.0, -50.0)];
++        let i = inset_corners(c, 10.0);
++        assert!((i[0] - Vec3::new(1.0, -90.0, -40.0)).length() < 1e-3);
++        // The plane still hides a box wholly behind its inset silhouette...
++        let p = Plane::new(1, Vec3::new(100.0, 0.0, 0.0), Mat3::IDENTITY, Vec3::new(0.5, 100.0, 50.0));
++        let s = p.shadow_from(Vec3::ZERO).unwrap();
++        assert!(s.hides_box(Vec3::new(150.0, -20.0, -10.0), Vec3::new(160.0, 20.0, 10.0)));
++        // ...and no longer what pokes out just past the old edge (the Primm class).
++        assert!(!s.hides_box(Vec3::new(150.0, 95.0, -10.0), Vec3::new(160.0, 110.0, 10.0)));
++        // What is behind the plane but within MIN_BEHIND is not hidden.
++        assert!(!s.hides_box(Vec3::new(100.5, 0.0, -1.0), Vec3::new(100.8, 1.0, 1.0)));
++    }
++}
+
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@
+-    /// Use the occlusion planes of exterior cells too (off by default: some poke out of
+-    /// their walls and would hide what is seen over them; occlusion.rs).
+-    #[arg(long)]
+-    occlusion_planes_outdoors: bool,
++    /// Do not use the occlusion planes of exterior cells (on by default since dense-refs.md
++    /// §3.2: the silhouette is inset and a minimum depth is required, so a plane that pokes
++    /// out of its wall no longer hides what is seen over it; occlusion.rs).
++    #[arg(long)]
++    no_occlusion_planes_outdoors: bool,
++    /// Accepted and ignored (the positive form of the flag above, kept for old scripts).
++    #[arg(long, hide = true)]
++    occlusion_planes_outdoors: bool,
+@@
+-    .add_plugins(rooms::RoomsPlugin { off: args.no_room_culling, planes_off: args.no_occlusion_planes, planes_outdoors: args.occlusion_planes_outdoors })
++    .add_plugins(rooms::RoomsPlugin { off: args.no_room_culling, planes_off: args.no_occlusion_planes, planes_outdoors: !args.no_occlusion_planes_outdoors })
+
+--- a/engine/nvforever/src/rooms.rs
++++ b/engine/nvforever/src/rooms.rs
+@@
+-    // Outdoors, with `--occlusion-planes-outdoors`: the planes of the loaded cells (and
+-    // of the persistent references standing in them), read once per cell.
+-    let (Some(s), Some(world), None, true) = (streamer, world, interior, rooms.planes_outdoors) else { return };
++    // Outdoors (unless `--no-occlusion-planes-outdoors`): the planes of the loaded cells
++    // (and of the persistent references standing in them), read once per cell.
++    let (Some(s), Some(world), None, true) = (streamer, world, interior, rooms.planes_outdoors) else { return };
+
+--- a/engine/nvforever/src/rooms.rs
++++ b/engine/nvforever/src/rooms.rs
+@@
+-    camera: Query<(&Camera, &GlobalTransform), With<nvf_play::PlayerCamera>>,
++    // The world camera, not only the player's: `PlayerCamera` is inserted with `--play`
++    // alone (main.rs:2183-2184), so a `--cell/--pos` run had no eye and the planes hid
++    // nothing — every measurement of this machinery in the explorer was a no-op.
++    // `fly::WorldCamera` is (Camera3d, FlyCam, not the reflection camera) (fly.rs:29).
++    camera: Query<(&Camera, &GlobalTransform), crate::fly::WorldCamera>,
+
+
+# =============================================================================
+# L1. lod.rs: structure LOD inside the loaded ring
+# =============================================================================
+#
+# The object-LOD block of a level-4 square is already split into one piece per cell
+# (lod.rs:42-58, BlockEntities::pieces at :219-230, spawn_block at :879-911), and the piece
+# of a fully drawn cell is cut out (lod.rs:642). Keep it drawn for a cell that is loaded
+# but far, and take that cell's references out of the *cameras* while leaving them in the
+# sun's: SHADOW_LAYER (sky.rs:1229-1233) is exactly "casts a sun shadow without being
+# seen", the sun already casts from it (sky.rs:1488), and no camera draws it.
+#
+# With D = 8,000 units and the benchmark camera, 14 of the 25 cells (nearest point >=
+# 8,192) hold 1,706 refs = 43% of the ring; all are within 11,586, i.e. inside the fine
+# shadow reach, which is why the shadow-only layer is required rather than optional.
+#
+# `far` is computed from the camera's position but only when the camera crosses a cell, so
+# the block key changes once per crossing (one budgeted rebuild, lod.rs:347).
+
+--- a/engine/nvforever/src/lod.rs
++++ b/engine/nvforever/src/lod.rs
+@@
+ pub struct LodState {
+     pub settings: LodSettings,
++    /// A loaded cell at least this far from the camera draws its object-LOD piece and
++    /// its references cast shadows only (0: off; dense-refs.md §5 L1).
++    pub structure_lod: f32,
++    /// The cells the LOD piece stands in for, and the (camera cell, loaded cells) pair
++    /// they were chosen for.
++    pub far: HashSet<Grid>,
++    far_centre: Option<(Grid, usize)>,
+@@
+     pub fn new(...) -> LodState {
+         LodState {
+             settings,
++            structure_lod: std::env::var("NVF_STRUCTURE_LOD_DISTANCE").ok().and_then(|v| v.parse().ok()).unwrap_or(8_000.0),
++            far: HashSet::new(),
++            far_centre: None,
+@@
+-    let full: HashSet<Grid> = streamer.loaded.keys().filter(|c| !streamer.fades.contains_key(c)).copied().collect();
++    // Structure LOD (dense-refs.md §5 L1): cells drawn as their part of the object block.
++    // Chosen per camera cell, so the mask (and the block rebuild) changes on a crossing.
++    // `g` is the camera in game space (lod.rs:595), `c` its cell (lod.rs:596).
++    let far_key = (c, streamer.loaded.len());
++    if lod.far_centre != Some(far_key) {
++        lod.far_centre = Some(far_key);   // also when cells load at the start
++        lod.far = streamer
++            .loaded
++            .keys()
++            .copied()
++            .filter(|&cell| lod.structure_lod > 0.0 && square_distance(g.truncate(), cell, 1) >= lod.structure_lod)
++            .collect();
++    }
++    let full: HashSet<Grid> = streamer
++        .loaded
++        .keys()
++        .filter(|c| !streamer.fades.contains_key(c) && !lod.far.contains(c))
++        .copied()
++        .collect();
+@@
+-        let steps: [u8; CELLS] = match present {
+-            0 => [0; CELLS],
+-            _ => std::array::from_fn(|i| fade::step(streamer.cell_level(chunk_cell(sq, i)))),
+-        };
++        // A far cell's piece is drawn fully (complement(0)), as if the cell were not
++        // loaded; its own references are shadow-only (below).
++        let far = &lod.far;
++        let steps: [u8; CELLS] = match present {
++            0 => [0; CELLS],
++            _ => std::array::from_fn(|i| {
++                let cell = chunk_cell(sq, i);
++                if far.contains(&cell) { 0 } else { fade::step(streamer.cell_level(cell)) }
++            }),
++        };
+@@
++/// A reference of a far cell: its cell's object-LOD piece stands in for it in every
++/// camera, and it keeps casting the sun's shadow (SHADOW_LAYER).
++#[derive(Component)]
++pub struct StructureLodHidden;
++
++/// Move the references of far cells to `SHADOW_LAYER` and give the others layer 0 back,
++/// when the set changes (lod.rs `far`; dense-refs.md §5 L1). O(refs) per cell crossing.
++pub fn hide_far_refs(
++    mut commands: Commands,
++    lod: Res<LodState>,
++    streamer: Res<Streamer>,
++    mut told: Local<Option<(Option<(Grid, usize)>, usize, usize)>>,
++    children: Query<&Children>,
++    refs: Query<Has<StructureLodHidden>, With<RefVisual>>,
++) {
++    if lod.structure_lod <= 0.0 {
++        return;
++    }
++    let key = Some((lod.far_centre, lod.far.len(), streamer.loaded.len()));
++    if *told == key {
++        return;
++    }
++    *told = key;
++    // Layer 2 casts a sun shadow and no camera draws it (sky.rs:1229-1233, :1488).
++    let shadow_only = bevy::camera::visibility::RenderLayers::layer(crate::sky::SHADOW_LAYER);
++    let mut hidden = 0usize;
++    for (cell, e) in &streamer.loaded {
++        let far = lod.far.contains(cell);
++        for d in children.iter_descendants(*e) {
++            let Ok(was_hidden) = refs.get(d) else { continue };
++            match (far, was_hidden) {
++                (true, false) => {
++                    commands.entity(d).insert((shadow_only.clone(), StructureLodHidden));
++                    hidden += 1;
++                }
++                (false, true) => {
++                    // A ref with layers of its own (nvf-play's editor) is left alone.
++                    commands.entity(d).remove::<(bevy::camera::visibility::RenderLayers, StructureLodHidden)>();
++                }
++                _ => {}
++            }
++        }
++    }
++    info!(
++        "structure LOD: {} of {} cells beyond {:.0} units drawn as their object LOD ({} refs shadow-only)",
++        lod.far.len(),
++        streamer.loaded.len(),
++        lod.structure_lod,
++        hidden
++    );
++}
+
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@
+     .add_systems(Update, (fly::fly.run_if(move || play.is_none()), sky::sky_keys.run_if(move || play.is_none()), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys).chain())
++    .add_systems(Update, lod::hide_far_refs.after(lod::update_lod))
+@@
+     /// Distant trees drawn as billboards out to this distance (fTreeLoadDistance); 0: none.
+     #[arg(long, default_value_t = 40_000.0)]
+     tree_distance: f32,
++    /// A loaded cell at least this far away draws its object-LOD piece and its references
++    /// cast shadows only; 0 keeps every loaded cell at full detail (dense-refs.md §5 L1).
++    #[arg(long, default_value_t = 8_000.0)]
++    structure_lod_distance: f32,
+
+
+# =============================================================================
+# B1. draw_distance.rs: a reference budget with graceful degradation
+# =============================================================================
+#
+# The dense window's cost is the ring, not a cell (the densest cell holds 382 refs of
+# 3,994), so a per-cell cap is the wrong axis. The budget is a *window* budget, and the
+# graceful form of it is the object-distance slider that already exists: shrink it until
+# the loaded references fit, and let apply_ranges (draw_distance.rs:181-233) cull the far
+# ones on the CPU, with its 10% dither (FADE, draw_distance.rs:46) making the change soft.
+#
+# Ship it after L1: with L1 the far cells already show their LOD, so the budget trims what
+# L1 left; on its own it deletes whole distant buildings with no stand-in.
+
+--- a/engine/nvforever/src/draw_distance.rs
++++ b/engine/nvforever/src/draw_distance.rs
+@@
+ pub const MIN: f32 = 0.1;
+ pub const STEP: f32 = 0.05;
++
++/// `--ref-budget <n>`: at most this many placed references of the loaded exterior draw at
++/// their class's distance; the farthest beyond it (dense-refs.md §5 B1).
++#[derive(Resource, Clone, Debug, Default)]
++pub struct RefBudget {
++    pub max: Option<usize>,
++    /// The camera cell it was last chosen for (a cell crossing is when the set may change).
++    last_cell: Option<(i32, i32)>,
++}
+@@ impl Plugin for DrawDistancePlugin {
+     fn build(&self, app: &mut App) {
+         app.insert_resource(self.0.clone())
++            .insert_resource(RefBudget::default())
+             .insert_resource(nvf_play::perk_marks::ActorDrawDistance(self.0.distance(DrawClass::Actor)))
+-            .add_systems(Update, (apply_ranges.after(fade::fade_cells), share_actor_distance));
++            .add_systems(Update, (apply_ref_budget, apply_ranges.after(fade::fade_cells), share_actor_distance).chain());
+     }
+ }
++
++/// Choose the object distance that keeps at most `max` references drawn: the distance of
++/// the `max`-th nearest, as a part of the full reach. Once per camera cell.
++#[allow(clippy::type_complexity)]
++fn apply_ref_budget(
++    mut budget: ResMut<RefBudget>,
++    mut distances: ResMut<DrawDistances>,
++    streamer: Option<Res<crate::world::Streamer>>,
++    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
++    refs: Query<(&GlobalTransform, &DrawClass), With<RefVisual>>,
++) {
++    let Some(max) = budget.max else { return };
++    if streamer.as_ref().is_some_and(|s| s.interior.is_some()) {
++        return;
++    }
++    let Ok(cam) = camera.single() else { return };
++    let g = crate::world::bevy_to_game(cam.translation());
++    let c = fnv_world::cell_of(g.x, g.y);
++    if budget.last_cell == Some(c) {
++        return;
++    }
++    budget.last_cell = Some(c);
++    let mut ds: Vec<f32> = refs
++        .iter()
++        .filter(|(_, class)| !matches!(class, DrawClass::Unranged))
++        .map(|(t, _)| (crate::world::bevy_to_game(t.translation()) - g).truncate().length())
++        .collect();
++    let n = ds.len();
++    if n <= max {
++        if distances.objects != 1.0 {
++            distances.objects = 1.0;
++            info!("ref budget: {n} of {max} refs, objects to 100%");
++        }
++        return;
++    }
++    let (_, nth, _) = ds.select_nth_unstable_by(max, |a, b| a.total_cmp(b));
++    let want = (*nth / distances.reach).clamp(MIN, 1.0);
++    if (want - distances.objects).abs() > 0.005 {
++        distances.objects = want;
++        info!("ref budget: {max} of {n} refs, objects to {:.0}% ({:.0} units)", want * 100.0, distances.reach * want);
++    }
++}
+
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@
+     /// A loaded cell at least this far away draws its object-LOD piece and its references
+     /// cast shadows only; 0 keeps every loaded cell at full detail (dense-refs.md §5 L1).
+     #[arg(long, default_value_t = 8_000.0)]
+     structure_lod_distance: f32,
++    /// Draw at most this many placed references of the loaded exterior; 0: no budget
++    /// (dense-refs.md §5 B1).
++    #[arg(long, default_value_t = 0)]
++    ref_budget: usize,
+@@
+-    .add_plugins(draw_distance::DrawDistancePlugin(draw_distance::DrawDistances::new(&args)))
++    .add_plugins(draw_distance::DrawDistancePlugin(draw_distance::DrawDistances::new(&args)))
++    .insert_resource(draw_distance::RefBudget { max: (args.ref_budget > 0).then_some(args.ref_budget), ..default() })
+
+
+# =============================================================================
+# I1. auto_occluders.rs: coarse planes for interiors with no rooms, no portals, no planes
+# =============================================================================
+#
+# RoadTunnel (2.17 M tri, 0 rooms, 0 portals, 4 planes), Silo 02 (995 k, nothing),
+# X42 (1,383 refs, nothing), and 28 of 39 OWB interiors. Collision markers (0x21) are
+# collision volumes, not occluders, and none of these cells places a 0x15 multibound
+# (LR audit §4.1), so the data cannot be used as-is. What can: the cell's own large
+# statics, as rectangles at their largest face, run through the *existing* conservative
+# test (occlusion.rs:113-118). Because the rectangle is the wall's own silhouette, the
+# Primm failure mode (a designer's marker bigger than its wall) does not exist here.
+#
+# Only if Hi-Z's measured win in these cells is under ~1.5 ms (dense-refs.md §4.2).
+
+--- /dev/null
++++ b/engine/nvforever/src/auto_occluders.rs
++//! Coarse occlusion planes derived from an interior's own large statics, for the cells
++//! that have no room markers, portals or authored planes (dense-refs.md §4.2, §5 I1).
++//! A ref whose model bounds are large in two axes and thin in the third is a wall, a
++//! tunnel segment or a silo shell: its largest face becomes a `occlusion::Plane`, inset
++//! by `occlusion::PLANE_INSET`, and the existing per-mesh test uses it unchanged.
++
++use crate::occlusion::{Plane, PLANE_INSET};
++use bevy::camera::primitives::Aabb;
++use bevy::prelude::*;
++use nvf_play::RefVisual;
++
++/// Planes kept per cell, nearest-looking first (cost: O(planes x meshes x 8) a frame).
++pub const MAX_PLANES: usize = 24;
++/// A candidate's two wide half extents must reach this and its thin one stay under
++/// `THIN` (game units): walls, tunnel sections, shells — not rocks or crates.
++pub const WIDE: f32 = 384.0;
++pub const THIN: f32 = 64.0;
++
++/// The planes a cell's meshes suggest. `meshes`: the cell's object and item meshes, their
++/// world transform and bounds (as `rooms::game_bounds` computes them).
++pub fn derive(meshes: impl Iterator<Item = (Vec3, Quat, Vec3)>) -> Vec<Plane> {
++    let mut out: Vec<(f32, Plane)> = Vec::new();
++    for (at, rot, half) in meshes {
++        let mut axes = [(half.x, Vec3::X), (half.y, Vec3::Y), (half.z, Vec3::Z)];
++        axes.sort_by(|a, b| b.0.total_cmp(&a.0));
++        let (thin, _) = axes[2];
++        let (wide_a, axis_a) = axes[0];
++        let (wide_b, axis_b) = axes[1];
++        if thin > THIN || wide_a < WIDE || wide_b < WIDE {
++            continue;
++        }
++        // The largest face, with the thin axis left out (as a portal's corners are).
++        let r = rot * Vec3::new(axis_a.x * wide_a, axis_a.y * wide_a, axis_a.z * wide_a);
++        let b = rot * Vec3::new(axis_b.x * wide_b, axis_b.y * wide_b, axis_b.z * wide_b);
++        let corners = [at + r + b, at + r - b, at - r - b, at - r + b];
++        let inset = PLANE_INSET.min(wide_a * 0.25).min(wide_b * 0.25);
++        let c = crate::occlusion::inset_corners(corners, inset);
++        let centre = (c[0] + c[1] + c[2] + c[3]) / 4.0;
++        let normal = (c[1] - c[0]).cross(c[3] - c[0]).normalize_or_zero();
++        if normal == Vec3::ZERO {
++            continue;
++        }
++        // Keep the biggest silhouettes: a plane worth its per-frame cost. The id is for
++        // logs only; a derived plane has no FormID.
++        out.push((wide_a * wide_b, Plane { id: 0, center: centre, corners: c, normal }));
++    }
++    out.sort_by(|a, b| b.0.total_cmp(&a.0));
++    out.truncate(MAX_PLANES);
++    out.into_iter().map(|(_, p)| p).collect()
++}
++
++// rooms.rs `load`, after the authored planes (rooms.rs:330):
++//     if rooms.planes.is_empty() && rooms.rooms.is_empty() {
++//         rooms.planes = auto_occluders::derive(/* the cell's Object/Item meshes */);
++//         if !rooms.planes.is_empty() {
++//             info!("occlusion: {cell:08X}: {} planes derived from its walls", rooms.planes.len());
++//         }
++//     }
++
++
+# =============================================================================
+# Measurement aids (no code change needed for the first two)
+# =============================================================================
+#
+# 1. Attribute H1/L1/B1 in ONE run, no cross-run drift:
+#      NVF_PLAY_TEST_OCCLUSION_CULLING_CYCLE=8  (above)
+#      NVF_STRUCTURE_LOD_DISTANCE=8000          (L1 on; 0 off)
+#      --ref-budget 2800                        (B1 on; 0 off)
+#    and read `frame time:` / `profile:` per window.
+#
+# 2. Prove the benchmark is the scene the report is about: `cells 25` and
+#    `refs drawn 3928` (3,994 minus 1 disabled and 65 without a model) in
+#    `cells loaded in ... refs drawn ...` (main.rs:2522).
+#
+# 3. Zero-code discriminators, before any of the above: --msaa 2 (fill), --sun-shadows=
+#    performance (shadow views), [Settings] object-distance=0.5 (refs at distance),
+#    --lod-distance 50000 / --no-lod (distant LOD). See dense-refs.md §1.4.

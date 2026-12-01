@@ -1,0 +1,655 @@
+diff --git a/crates/fnv-game/src/game.rs b/crates/fnv-game/src/game.rs
+index d2573195c..9f26e80dc 100644
+--- a/crates/fnv-game/src/game.rs
++++ b/crates/fnv-game/src/game.rs
+@@ -139,6 +139,22 @@ fn stack_here() -> usize {
+     std::hint::black_box(&marker) as *const u8 as usize
+ }
+ 
++/// The loaded area's half-extent in grid cells when the engine says nothing: 2, the
++/// original's `uGridsToLoad=5` [documented: Fallout.ini; observed: the owner's install].
++/// The streamer's `--radius` is the same number (`Streamer::radius`), so drawing, scripts
++/// and AI load one square.
++pub const DEFAULT_LOADED_RADIUS: i32 = 2;
++
++/// The most cells the loaded area reaches each way: 8, a 17 × 17 square. The costs grow
++/// with the square (memory, spawn time, the AI's high set), and `Game::scan_cells` clamps
++/// a depth to 8, so a larger radius would leave the reference walks unable to reach the
++/// whole loaded area. The engine clamps `--radius` to this (`nvforever::MAX_RADIUS`).
++pub const MAX_LOADED_RADIUS: i32 = 8;
++
++fn loaded_radius_default() -> i32 {
++    DEFAULT_LOADED_RADIUS
++}
++
+ #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+ pub struct GameConfig {
+     /// Fixed frame step in seconds (deterministic traces).
+@@ -179,6 +195,13 @@ pub struct GameConfig {
+     /// [decision: test runs only; boxes with a choice still wait for the player].
+     #[serde(default)]
+     pub answer_ok_boxes: bool,
++    /// The loaded area's half-extent in grid cells, the engine's streaming radius: the
++    /// cells [`Game::cells_around`] loads and the side [`Game::grids_to_load`] answers,
++    /// `2r + 1` across. The streamer's `--radius` is this same number, so what is drawn,
++    /// what scripts see and what the AI processes are one square [design; documented:
++    /// uGridsToLoad, the original's 5]. [`DEFAULT_LOADED_RADIUS`] is the original's.
++    #[serde(default = "loaded_radius_default")]
++    pub loaded_radius: i32,
+ }
+ 
+ fn yes() -> bool {
+@@ -187,7 +210,18 @@ fn yes() -> bool {
+ 
+ impl Default for GameConfig {
+     fn default() -> Self {
+-        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, goodbye_at_once: false, answer_ok_boxes: false }
++        GameConfig {
++            frame_seconds: 1.0 / 60.0,
++            strict: false,
++            trace_locals: false,
++            seed: 0,
++            max_steps: 100_000,
++            modal_message_boxes: true,
++            package_interval: None,
++            goodbye_at_once: false,
++            answer_ok_boxes: false,
++            loaded_radius: DEFAULT_LOADED_RADIUS,
++        }
+     }
+ }
+ 
+@@ -5207,15 +5241,18 @@ impl<'a> Game<'a> {
+     }
+ 
+     /// The cells loaded around `cell`: the cell itself for an interior; for an exterior,
+-    /// the 5×5 cells around it [hypothesis: the uGridsToLoad default of 5].
++    /// the `2r + 1` square around it, `r` being [`Game::loaded_radius`] (the streamer's
++    /// `--radius`): 5×5 by default, as the original's `uGridsToLoad=5` [documented;
++    /// hypothesis: the square drawn is the same one, `Streamer::radius`].
+     pub fn cells_around(&self, cell: FormId) -> BTreeSet<FormId> {
+         let mut out = BTreeSet::from([cell]);
+         let placed = self.world.placed;
+         let Some(world) = placed.world_of(cell) else { return out };
+         let Some(grid) = placed.world_grid.get(&world) else { return out };
+         let Some((&(x, y), _)) = grid.iter().find(|(_, &c)| c == cell) else { return out };
+-        for dx in -2..=2 {
+-            for dy in -2..=2 {
++        let r = self.loaded_radius();
++        for dx in -r..=r {
++            for dy in -r..=r {
+                 if let Some(&c) = grid.get(&(x + dx, y + dy)) {
+                     out.insert(c);
+                 }
+@@ -5224,6 +5261,22 @@ impl<'a> Game<'a> {
+         out
+     }
+ 
++    /// The loaded area's half-extent in grid cells: the engine's streaming radius
++    /// (`nvforever --radius`, [`GameConfig::loaded_radius`]), between 0 and
++    /// [`MAX_LOADED_RADIUS`]. 2 is the original's 5×5.
++    pub fn loaded_radius(&self) -> i32 {
++        self.cfg.loaded_radius.clamp(0, MAX_LOADED_RADIUS)
++    }
++
++    /// The cells across the loaded grid, the original's `uGridsToLoad`: `2r + 1`, 5 at
++    /// [`DEFAULT_LOADED_RADIUS`]. This is what `GetGridsToLoad` answers: the *setting*,
++    /// as the original reads its INI ("the effective value of the uGridsToLoad ini
++    /// setting" [documented]), never the cells drawn at this moment (a cell still
++    /// spawning, fading out, or held by the unload hysteresis is not the setting).
++    pub fn grids_to_load(&self) -> i32 {
++        2 * self.loaded_radius() + 1
++    }
++
+     /// Make `cells` the loaded set; scripted references now in newly loaded cells get
+     /// OnLoad, disabled ones included [hypothesis: OnLoad runs when the cell a reference
+     /// is in now is loaded; observed for a disabled one, below; a moved one was not seen
+diff --git a/crates/fnv-game/src/nvse_items.rs b/crates/fnv-game/src/nvse_items.rs
+index 3363c9f72..bce15da95 100644
+--- a/crates/fnv-game/src/nvse_items.rs
++++ b/crates/fnv-game/src/nvse_items.rs
+@@ -264,12 +264,19 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
+             let entries = items.into_iter().enumerate().map(|(i, v)| (XKey::Num(i as f64), v)).collect();
+             XVal::Array(g.ext.new_array(ArrayKind::List, entries))
+         }
+-        // [documented: GetGridsToLoad] uGridsToLoad: 5 [hypothesis: the game's default,
+-        // NVForever has no such setting].
+-        "getgridstoload" => XVal::Num(5.0),
++        // [documented: GetGridsToLoad] "the effective value of the uGridsToLoad ini
++        // setting", i.e. the loaded grid's side, 2r + 1: 5 at the default and 7 with
++        // `--radius 3` (the streamer's radius is the setting here, `Game::grids_to_load`).
++        // It is the setting, not the cells drawn this frame: a cell spawning or fading is
++        // no part of `uGridsToLoad`.
++        "getgridstoload" => XVal::Num(f64::from(g.grids_to_load())),
+         // [documented: GetInGrid; GetInGridInCell] the target within `depth` grid squares
+-        // of the centre cell (the player's) [hypothesis: depth defaults to the loaded
+-        // grid's half, 2].
++        // of the centre cell (the player's); the wiki's depth defaults to 0 and -1 uses
++        // uGridsToLoad. Kept at 2 — the original 5 × 5's half — whatever the streamer's
++        // radius, even at `--radius 3` [parity shim: this engine has read depth 2 by
++        // default since Layer 5 and the parity goldens and the shipped scripts were
++        // recorded with it; the wiki's 0 and -1 are a separate fix, which must not ride
++        // on the radius].
+         "getingrid" | "getingridincell" => {
+             let k = usize::from(name == "getingridincell");
+             let center = if k == 1 { form(args, 0) } else { g.cell_of(FormId::PLAYER_REF) };
+diff --git a/crates/fnv-game/src/nvse_refs.rs b/crates/fnv-game/src/nvse_refs.rs
+index c6098989d..ed8718a09 100644
+--- a/crates/fnv-game/src/nvse_refs.rs
++++ b/crates/fnv-game/src/nvse_refs.rs
+@@ -62,11 +62,12 @@ impl Game<'_> {
+     /// The references a walk covers. In a cell that is not loaded only the persistent
+     /// ones [documented: GetFirstRefInCell; observed: nvse-refs, an unloaded house counts
+     /// its persistent references only]. Loaded: the player's cell and, outside, the cells
+-    /// within two squares of it [hypothesis: uGridsToLoad 5].
++    /// within [`Game::loaded_radius`] squares of it — the streaming radius, 2 (a 5×5)
++    /// by default [documented: uGridsToLoad; hypothesis: five cells].
+     pub(crate) fn ref_walk_list(&self, cell: Option<FormId>, code: i64, depth: i64, taken: bool) -> Vec<FormId> {
+         let here = self.cell_of(FormId::PLAYER_REF);
+         let Some(cell) = cell.or(here) else { return Vec::new() };
+-        let loaded: Vec<FormId> = here.map(|h| self.scan_cells(h, 2)).unwrap_or_default();
++        let loaded: Vec<FormId> = here.map(|h| self.scan_cells(h, i64::from(self.loaded_radius()))).unwrap_or_default();
+         let cells = if depth > 0 { self.scan_cells(cell, depth) } else { vec![cell] };
+         cells
+             .into_iter()
+diff --git a/crates/fnv-game/tests/main.rs b/crates/fnv-game/tests/main.rs
+index 9fbfb80d9..c80892f39 100644
+--- a/crates/fnv-game/tests/main.rs
++++ b/crates/fnv-game/tests/main.rs
+@@ -65,6 +65,7 @@ mod jip8;
+ mod jip9;
+ mod knockdowns;
+ mod lighting_session;
++mod loaded_area;
+ mod lutana;
+ mod nellis_hangar_doors;
+ mod nif_player_models;
+diff --git a/engine/nvf-play/src/lib.rs b/engine/nvf-play/src/lib.rs
+index 2def7ee9a..c046e814c 100644
+--- a/engine/nvf-play/src/lib.rs
++++ b/engine/nvf-play/src/lib.rs
+@@ -208,6 +208,19 @@ pub const HELP: &str =
+ #[derive(Resource, Clone, Copy, Deref)]
+ pub struct PlayWorld(pub PlayData);
+ 
++/// The engine's loaded-area radius in grid cells (`nvforever --radius`): the one number
++/// drawing, scripts and AI share (`GameConfig::loaded_radius`). The engine inserts it
++/// before [`PlayPlugin`]; without one the original's 5 × 5 applies
++/// ([`fnv_game::game::DEFAULT_LOADED_RADIUS`]).
++#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
++pub struct LoadedRadius(pub i32);
++
++impl Default for LoadedRadius {
++    fn default() -> Self {
++        LoadedRadius(fnv_game::game::DEFAULT_LOADED_RADIUS)
++    }
++}
++
+ /// Whether the player is in the world, in a menu (no movement or looking in menus), in
+ /// a conversation or behind a loading screen.
+ #[derive(States, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+@@ -385,6 +398,9 @@ impl Plugin for PlayPlugin {
+             .insert_resource(Location { world: d.world, interior: d.interior })
+             .insert_resource(sim::SimState::new(d.lo, d.schema, d.index))
+             .init_state::<PlayState>()
++            // The engine may have set the streaming radius already (`nvforever --radius`);
++            // the original's 5 × 5 otherwise.
++            .init_resource::<LoadedRadius>()
+             .add_message::<Travel>()
+             .add_message::<OpenContainer>()
+             .add_message::<RefChanged>()
+diff --git a/engine/nvf-play/src/script.rs b/engine/nvf-play/src/script.rs
+index 74a5a3f18..7a6a36379 100644
+--- a/engine/nvf-play/src/script.rs
++++ b/engine/nvf-play/src/script.rs
+@@ -256,6 +256,11 @@ pub struct ScriptState {
+     /// Test aid `NVF_PLAY_TEST_MOD_LOG` (`crate::mod_log`): how the mods loaded and what
+     /// their scripts met, in the log; none when the aid is off.
+     pub mod_log: Option<crate::mod_log::ModLog>,
++    /// The loaded area's radius the engine streams (`nvforever --radius`,
++    /// [`crate::LoadedRadius`]): the cells `Game::cells_around` loads are the cells the
++    /// renderer draws and the AI processes [documented: uGridsToLoad]. 2, the original's
++    /// 5 × 5, when the engine says nothing.
++    loaded_radius: i32,
+ }
+ 
+ /// A save's game snapshot for the runtime to restore when it is made (`crate::save`).
+@@ -347,7 +352,7 @@ pub struct TickStats {
+ }
+ 
+ impl ScriptState {
+-    fn new(d: PlayData, refs: &'static RefTable, new_game: bool, unattended: bool, no_messages: bool) -> ScriptState {
++    fn new(d: PlayData, refs: &'static RefTable, new_game: bool, unattended: bool, no_messages: bool, loaded_radius: i32) -> ScriptState {
+         let off = match std::env::var("NVF_PLAY_SCRIPTS").as_deref() {
+             Ok("0") | Ok("off") | Ok("false") => Some("NVF_PLAY_SCRIPTS=0".to_string()),
+             _ => None,
+@@ -397,7 +402,7 @@ impl ScriptState {
+         let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
+         fnv_game::mod_files::update_roots(|r| r.write = write);
+         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
+-        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
++        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None, loaded_radius }
+     }
+ 
+     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
+@@ -644,12 +649,18 @@ fn inventory_sources(data: &GameData, sim: &SimState, game: &Game<'_>) -> std::c
+ }
+ 
+ impl Runtime {
+-    fn new(data: &'static GameData, sim: &mut SimState, new_game: bool, packages: bool) -> Runtime {
++    fn new(data: &'static GameData, sim: &mut SimState, new_game: bool, packages: bool, loaded_radius: i32) -> Runtime {
+         // Message boxes are menus until the player closes them (the default,
+         // `GameConfig::modal_message_boxes`). With actors living by their packages, the
+         // packages' scripts and idles run from the first frame (the residents ask for the
+         // same interval when they start).
+-        let cfg = GameConfig { frame_seconds: 1.0 / 60.0, package_interval: packages.then_some(PACKAGE_INTERVAL), ..GameConfig::default() };
++        let cfg = GameConfig {
++            frame_seconds: 1.0 / 60.0,
++            package_interval: packages.then_some(PACKAGE_INTERVAL),
++            // The area scripts load is the one the engine draws (`nvf_play::LoadedRadius`).
++            loaded_radius: loaded_radius.max(0),
++            ..GameConfig::default()
++        };
+         let game = Game::new(data, World::new(sim.forms, sim.refs, sim.world.config()), cfg);
+         // The simulation's world is the one played (`with_world`): its placed actors carry
+         // their template's items too (template flag "Inventory"), each picked at the
+@@ -1679,7 +1690,9 @@ impl Plugin for ScriptPlugin {
+         let new_game = app.world().contains_resource::<NewGame>();
+         let unattended = crate::test_aid::Unattended::from_env().0;
+         let no_messages = app.world().contains_resource::<NoMessages>();
+-        let mut st = ScriptState::new(d, refs, new_game, unattended, no_messages);
++        // The one loaded-area number: the engine's streamer radius, or the original's 5×5.
++        let loaded_radius = app.world().get_resource::<crate::LoadedRadius>().map_or(fnv_game::game::DEFAULT_LOADED_RADIUS, |r| r.0.max(0));
++        let mut st = ScriptState::new(d, refs, new_game, unattended, no_messages, loaded_radius);
+         st.start = GameStart::of_app(app);
+         app.insert_resource(st)
+             .insert_resource(crate::pause::WorldAidClock::from_env())
+@@ -1969,7 +1982,7 @@ pub(crate) fn run_scripts(
+             }
+             Some(Ok((data, secs))) => {
+                 st.loader = None;
+-                let mut rt = Runtime::new(data, &mut sim, st.new_game, play.0.packages);
++                let mut rt = Runtime::new(data, &mut sim, st.new_game, play.0.packages, st.loaded_radius);
+                 // A save loaded later keeps the game's configuration (`Runtime::restore_save`).
+                 rt.game.cfg.answer_ok_boxes = st.no_messages;
+                 rt.start = st.start.clone();
+@@ -2722,7 +2735,7 @@ impl ScriptState {
+             choices_passed: None,
+             activate_pick: None,
+         };
+-        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, pending_game: None, held: false, mod_log: None }
++        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, pending_game: None, held: false, mod_log: None, loaded_radius: fnv_game::game::DEFAULT_LOADED_RADIUS }
+     }
+ 
+     /// The player answered the open menu: it closes after this frame's scripts.
+diff --git a/engine/nvforever/src/cell_buffer.rs b/engine/nvforever/src/cell_buffer.rs
+index f55fc8f30..f9e7f585c 100644
+--- a/engine/nvforever/src/cell_buffer.rs
++++ b/engine/nvforever/src/cell_buffer.rs
+@@ -9,7 +9,12 @@
+ //!   actors at Mid-High [documented: GECK wiki (JIP) GetActorsByProcessingLevel].
+ //! - The buffers' sizes are INI settings: `uExterior Cell Buffer=36`, `uInterior Cell
+ //!   Buffer=3` with `uGridsToLoad=5` [observed: the owner's install, Fallout_default.ini
+-//!   and Fallout.ini].
++//!   and Fallout.ini]. The exterior buffer follows the loaded area here
++//!   ([`exterior_cells`]): the community rule is `(uGridsToLoad + 1)²`, 36 at the
++//!   original's 5 × 5 and 64 at 7 × 7 [documented: TweakGuides' rule, quoted in the
++//!   Nexus/AFK threads]. With a buffer smaller than the loaded square, `keep_newest`
++//!   evicts *loaded* cells arbitrarily and their actors drop from Mid-High to Low while
++//!   in view.
+ //! - What a buffer holds [hypothesis]: the cells drawn most recently, the drawn ones
+ //!   included (36 = the 5 × 5 loaded cells and the 11 left last; the interior buffer is
+ //!   the interior the player is in and the two before). An interior does not touch the
+@@ -35,14 +40,29 @@ use crate::world::{Streamer, WorldData};
+ use fnv_sim::{FormId, RefTable};
+ use std::collections::HashSet;
+ 
+-/// Exterior cells kept [observed: `uExterior Cell Buffer`, Fallout_default.ini].
++/// Exterior cells kept at the original's loaded area [observed: `uExterior Cell Buffer`,
++/// Fallout_default.ini].
+ pub const EXTERIOR_CELLS: usize = 36;
+ /// Interior cells kept [observed: `uInterior Cell Buffer`, Fallout_default.ini].
+ pub const INTERIOR_CELLS: usize = 3;
+ 
++/// Exterior cells the buffer keeps with `radius` cells loaded each way
++/// (`nvforever --radius`): `(uGridsToLoad + 1)²` with `uGridsToLoad = 2r + 1`, i.e.
++/// `(2r + 2)²` — 36 at the original's 5 × 5, 64 at 7 × 7 [documented: the community's
++/// `(uGrids + 1)²` rule, quoted in the Nexus/AFK threads; observed: 36 at uGrids=5].
++/// Never below [`EXTERIOR_CELLS`]: a loaded square smaller than the original's keeps the
++/// buffer the original had. The buffer is always larger than the loaded square
++/// (`(2r + 2)² > (2r + 1)²`), so `keep_newest` cannot evict a cell that is drawn.
++pub fn exterior_cells(radius: i32) -> usize {
++    let side = 2usize.saturating_mul(radius.max(0) as usize).saturating_add(2);
++    side.saturating_mul(side).max(EXTERIOR_CELLS)
++}
++
+ /// The cells drawn most recently (module notes).
+-#[derive(Debug, Default)]
++#[derive(Debug)]
+ pub struct CellBuffer {
++    /// Exterior cells kept ([`exterior_cells`]).
++    exterior_cells: usize,
+     /// Exterior cells (worldspace, grid square) and interior cells, with the frame each
+     /// was last drawn in.
+     exterior: HashMap<(u32, (i32, i32)), u64>,
+@@ -57,7 +77,28 @@ pub struct CellBuffer {
+     carried: std::sync::Mutex<Vec<Key>>,
+ }
+ 
++impl Default for CellBuffer {
++    /// The original's buffer, for the original's loaded area.
++    fn default() -> Self {
++        CellBuffer::new(fnv_game::game::DEFAULT_LOADED_RADIUS)
++    }
++}
++
+ impl CellBuffer {
++    /// A buffer for `radius` cells loaded each way: [`exterior_cells`] exterior cells and
++    /// the original's three interiors.
++    pub fn new(radius: i32) -> CellBuffer {
++        CellBuffer {
++            exterior_cells: exterior_cells(radius),
++            exterior: HashMap::new(),
++            interior: HashMap::new(),
++            frame: 0,
++            behind_doors: HashSet::new(),
++            doors_seen: HashSet::new(),
++            carried: Default::default(),
++        }
++    }
++
+     /// The cells kept: exterior grid squares by worldspace, and interiors.
+     pub fn cells(&self) -> (impl Iterator<Item = (u32, (i32, i32))> + '_, impl Iterator<Item = u32> + '_) {
+         (self.exterior.keys().copied(), self.interior.keys().copied())
+@@ -84,7 +125,7 @@ impl CellBuffer {
+                 }
+             }
+         }
+-        keep_newest(&mut self.exterior, EXTERIOR_CELLS);
++        keep_newest(&mut self.exterior, self.exterior_cells);
+         keep_newest(&mut self.interior, INTERIOR_CELLS);
+     }
+ 
+@@ -254,4 +295,32 @@ mod tests {
+         assert!(!b.holds(Space::Interior(101), [0.0; 3]));
+         assert!((102..=104).all(|i| b.holds(Space::Interior(i), [0.0; 3])));
+     }
++
++    /// The buffer's size follows the loaded area: `(uGridsToLoad + 1)²`, 36 at the
++    /// original's 5 × 5 and 64 at `--radius 3`'s 7 × 7 [documented: `(uGrids + 1)²`],
++    /// and never below the original's. A loaded square larger than the buffer would let
++    /// `keep_newest` evict cells that are drawn (T2).
++    #[test]
++    fn the_buffer_is_never_smaller_than_the_loaded_square() {
++        assert_eq!(exterior_cells(2), EXTERIOR_CELLS, "the default stays the owner's 36");
++        assert_eq!(exterior_cells(3), 64, "7 × 7 plus a ring");
++        for r in 0..=8 {
++            let square = (2 * r + 1) * (2 * r + 1);
++            assert!(exterior_cells(r) > square, "radius {r}: {} cells for a {square}-cell square", exterior_cells(r));
++        }
++        assert_eq!(exterior_cells(-1), EXTERIOR_CELLS, "a nonsense radius keeps the original's");
++    }
++
++    #[test]
++    fn a_seven_by_seven_grid_is_not_evicted_by_the_cells_left_behind() {
++        let grid7 = |x0: i32, y0: i32| (-3..=3).flat_map(move |dx| (-3..=3).map(move |dy| (x0 + dx, y0 + dy)));
++        let mut b = CellBuffer::new(3);
++        b.remember(7, None, grid7(0, 0));
++        // One step north: the 49 drawn cells and the row left are 56, inside 64.
++        b.remember(7, None, grid7(0, 1));
++        for c in grid7(0, 0) {
++            assert!(b.holds(Space::World(7), feet(c)), "{c:?} was evicted while drawn (or left)");
++        }
++        assert_eq!(b.len().0, 56);
++    }
+ }
+diff --git a/engine/nvforever/src/main.rs b/engine/nvforever/src/main.rs
+index ccc61c52e..459f5e70a 100644
+--- a/engine/nvforever/src/main.rs
++++ b/engine/nvforever/src/main.rs
+@@ -223,6 +223,14 @@ const MASTERS: [&str; 10] = [
+     "CaravanPack.esm",
+ ];
+ 
++/// The most loaded cells each way `--radius` gives: [`fnv_game::game::MAX_LOADED_RADIUS`],
++/// 8 (a 17 × 17 square). The costs grow with the square (memory, spawn time, the AI's
++/// high set), and `Game::scan_cells` clamps a depth to the same 8, so a larger radius
++/// would also leave the reference walks unable to reach the whole loaded area. Above this
++/// the old engine silently broke anyway (the cell buffer was 36, less than the loaded
++/// square); the radius is clamped with a warning.
++const MAX_RADIUS: i32 = fnv_game::game::MAX_LOADED_RADIUS;
++
+ /// NVForever: Fallout: New Vegas on your own game data.
+ ///
+ /// With no argument that chooses a world or a mode it opens on the main menu (as
+@@ -263,7 +271,11 @@ struct Args {
+     #[arg(long, default_value_t = -10.0, allow_hyphen_values = true)]
+     pitch: f32,
+     /// Cells loaded around the camera's cell in each direction (2: the 5 x 5 cells of
+-    /// the game's uGridsToLoad=5, its default and the owner's INI value).
++    /// the game's uGridsToLoad=5, its default and the owner's INI value). This is the one
++    /// loaded-area number: the renderer draws it, `Game::cells_around` loads the same
++    /// square for scripts (OnLoad, HasLoaded3D, GetFirstRef, triggers, the compass,
++    /// respawns) and the AI processes it; `GetGridsToLoad` answers `2r + 1`. At most
++    /// [`MAX_RADIUS`].
+     #[arg(long, default_value_t = 2)]
+     radius: i32,
+     /// Time of day in hours (0-24).
+@@ -957,6 +975,13 @@ fn main() -> AppExit {
+         }
+     }
+     let mut args = Args::parse_from(&line);
++    // One number for the loaded area (drawing, scripts and AI): keep it in the range the
++    // engine's budgets were built for. At the default 2 nothing changes.
++    if !(0..=MAX_RADIUS).contains(&args.radius) {
++        let r = args.radius.clamp(0, MAX_RADIUS);
++        eprintln!("warning: --radius {}: the loaded area is 0 to {MAX_RADIUS} cells each way; using {r}", args.radius);
++        args.radius = r;
++    }
+     let _ = COMMAND_LINE.set(line);
+     // Taking over a load: tell the old run at once that this run takes part (#1903).
+     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
+@@ -1584,7 +1609,9 @@ fn main() -> AppExit {
+             .collect(),
+         manage_actors: residents.as_ref().is_some_and(|r| r.all),
+         stats: Default::default(),
+-        buffer: Default::default(),
++        // The AI's Mid-High set follows the loaded square (`cell_buffer::exterior_cells`):
++        // never smaller than the cells drawn, so none is evicted while in view.
++        buffer: crate::cell_buffer::CellBuffer::new(args.radius),
+         centre: None,
+         waiting: Vec::new(),
+         model_overrides: Default::default(),
+@@ -1704,7 +1731,10 @@ fn main() -> AppExit {
+         // Streaming follows the camera, which the player systems move: stream after them.
+         // The loading screen sends the travel in the Input set and reads in `Last` whether
+         // the renderer is done: both this frame.
+-        app.add_plugins(nvf_play::PlayPlugin(data))
++        // The loaded area's one number, before the plugin builds its script state: the
++        // game loads for scripts the square the streamer draws (nvf_play::LoadedRadius).
++        app.insert_resource(nvf_play::LoadedRadius(args.radius))
++            .add_plugins(nvf_play::PlayPlugin(data))
+             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
+             .add_plugins(pipeline_gate::PipelineGatePlugin)
+             .add_systems(Update, world::loading_gate.after(world::stream))
+diff --git a/engine/nvforever/src/world.rs b/engine/nvforever/src/world.rs
+index 00d7b092c..56317d469 100644
+--- a/engine/nvforever/src/world.rs
++++ b/engine/nvforever/src/world.rs
+@@ -158,7 +158,10 @@ pub struct TreeBillboard;
+ 
+ #[derive(Resource)]
+ pub struct Streamer {
+-    /// Cells within this many grid steps of the camera's cell are loaded.
++    /// Cells within this many grid steps of the camera's cell are loaded. This is the
++    /// one loaded-area number: the scripts' `Game::cells_around` loads the same square
++    /// (`nvf_play::LoadedRadius` → `GameConfig::loaded_radius`) and the AI's high process
++    /// follows [`Streamer::loaded`] [documented: uGridsToLoad].
+     pub radius: i32,
+     /// Cells drawn, including exterior cells still fading out.
+     pub loaded: HashMap<(i32, i32), Entity>,
+diff --git a/crates/fnv-game/tests/loaded_area.rs b/crates/fnv-game/tests/loaded_area.rs
+new file mode 100644
+index 000000000..c01f65c47
+--- /dev/null
++++ b/crates/fnv-game/tests/loaded_area.rs
+@@ -0,0 +1,159 @@
++//! The loaded area as one thing (docs: engine-limits.md §2.1 S2, §5 T1/T2): the scripts'
++//! set follows the engine's streaming radius (`GameConfig::loaded_radius`, the streamer's
++//! `--radius`), what `GetGridsToLoad` answers is that setting's grid (`2r + 1`), and the
++//! reference walks treat the whole square as loaded. At the default (2) the sets are the
++//! original's 5 × 5, unchanged. On a synthetic plugin: nine by nine exterior cells of one
++//! worldspace and a marker in three of them.
++
++use crate::common;
++
++use common::*;
++use fnv_esm::{LoadOrder, Plugin, Schema};
++use fnv_game::game::{Game, GameConfig};
++use fnv_game::GameData;
++use fnv_script::FunctionTable;
++use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
++use fnv_script::vm::XVal;
++use serde_json::Value as Json;
++
++const WRLD: u32 = 0x100;
++const MARKER_BASE: u32 = 0x110;
++/// The markers: in the player's cell, two cells east, and three cells east.
++const HERE_REF: u32 = 0x300;
++const TWO_EAST_REF: u32 = 0x301;
++const THREE_EAST_REF: u32 = 0x302;
++const CELL_BASE: u32 = 0x200;
++/// The grid spans −4..=4 each way: a 9 × 9, so `--radius 3` has a ring beyond it and
++/// `--radius 4` would just fit.
++const SIDE: i32 = 4;
++
++/// A cell's FormID: one per grid square, so a square can be found from its coordinates.
++fn cell_id(x: i32, y: i32) -> u32 {
++    CELL_BASE + ((x + SIDE) * (2 * SIDE + 1) + (y + SIDE)) as u32
++}
++
++fn plugin_bytes() -> Vec<u8> {
++    let marker = record(b"STAT", 0, MARKER_BASE, &[sub(b"EDID", z("TestMarker"))]);
++    let placed = |fid: u32, edid: &str, x: i32, y: i32| {
++        let pos = [(x as f32 + 0.5) * 4096.0, (y as f32 + 0.5) * 4096.0, 0.0];
++        let data = pos.iter().flat_map(|v| v.to_le_bytes()).chain([0u8; 12]).collect();
++        record(b"REFR", 0, fid, &[sub(b"EDID", z(edid)), sub(b"NAME", MARKER_BASE.to_le_bytes().to_vec()), sub(b"DATA", data)])
++    };
++    // Each CELL with its references, as the world-children groups hold them.
++    let mut children = Vec::new();
++    for x in -SIDE..=SIDE {
++        for y in -SIDE..=SIDE {
++            let id = cell_id(x, y);
++            let mut xclc = x.to_le_bytes().to_vec();
++            xclc.extend(y.to_le_bytes());
++            children.extend(record(b"CELL", 0, id, &[sub(b"EDID", z(&format!("TestCell{}_{}", x, y))), sub(b"XCLC", xclc)]));
++            let refs: Vec<u8> = match (x, y) {
++                (0, 0) => placed(HERE_REF, "TestHereREF", x, y),
++                (2, 0) => placed(TWO_EAST_REF, "TestTwoEastREF", x, y),
++                (3, 0) => placed(THREE_EAST_REF, "TestThreeEastREF", x, y),
++                _ => Vec::new(),
++            };
++            if !refs.is_empty() {
++                children.extend(group(id.to_le_bytes(), 6, &group(id.to_le_bytes(), 9, &refs)));
++            }
++        }
++    }
++    let wrld = record(b"WRLD", 0, WRLD, &[sub(b"EDID", z("TestWorld"))]);
++    let world_children = group(WRLD.to_le_bytes(), 1, &group(0i32.to_le_bytes(), 4, &group(0i32.to_le_bytes(), 5, &children)));
++    [tes4(), top(b"STAT", &marker), top(b"WRLD", &[wrld, world_children].concat())].concat()
++}
++
++struct Fixture {
++    data: GameData,
++    forms: FormStore,
++    refs: RefTable,
++}
++
++fn fixture() -> Fixture {
++    let plugins = vec![Plugin::parse(&plugin_bytes(), "LoadedArea.esm".into()).unwrap()];
++    let lo = LoadOrder::new(&plugins).unwrap();
++    let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
++    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
++    let j: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
++    let table = FunctionTable::load(&p).unwrap();
++    let forms = FormStore::build(&lo, &schema);
++    let refs = RefTable::build(&lo, &schema);
++    let data = GameData::build(&lo, &schema, table, &j, &refs);
++    Fixture { data, forms, refs }
++}
++
++fn game(f: &Fixture, radius: i32) -> Game<'_> {
++    let world = World::new(&f.forms, &f.refs, SimConfig::default());
++    let mut g = Game::new(&f.data, world, GameConfig { loaded_radius: radius, ..GameConfig::default() });
++    g.new_game();
++    query(&mut g, "player.MoveTo TestHereREF\nplayer.SetPos X 0\nplayer.SetPos Y 0\nplayer.SetPos Z 0");
++    assert_eq!(g.cell_of(FormId::PLAYER_REF), Some(FormId(cell_id(0, 0))));
++    g.player_entered(Some(FormId(cell_id(0, 0))));
++    g.events.clear();
++    g
++}
++
++fn query(g: &mut Game, body: &str) -> XVal {
++    g.run_query(&format!("Begin Function {{ }}\n{body}\nEnd\n"), Default::default()).unwrap_or_else(|e| panic!("{body}: {e}"))
++}
++
++fn num(g: &mut Game, expr: &str) -> f64 {
++    match query(g, &format!("SetFunctionValue ({expr})")) {
++        XVal::Num(x) => x,
++        v => panic!("{expr}: {v:?}"),
++    }
++}
++
++/// Default (the engine's `--radius 2`): the original's 25 cells, `GetGridsToLoad` 5, and
++/// nothing beyond ±2 is loaded. This is the test that pins the default behaviour.
++#[test]
++fn the_default_radius_is_the_originals_five_by_five() {
++    let f = fixture();
++    let mut g = game(&f, 2);
++    let expected: std::collections::BTreeSet<FormId> = (-2..=2).flat_map(|x| (-2..=2).map(move |y| FormId(cell_id(x, y)))).collect();
++    assert_eq!(g.loaded_cells, expected);
++    assert_eq!(g.grids_to_load(), 5);
++    assert_eq!(num(&mut g, "GetGridsToLoad"), 5.0);
++    assert_eq!(num(&mut g, "TestTwoEastREF.HasLoaded3D"), 1.0);
++    assert_eq!(num(&mut g, "TestThreeEastREF.HasLoaded3D"), 0.0);
++}
++
++/// `--radius 3`: 7 × 7 loaded for scripts, `GetGridsToLoad` 7 (the setting, not the drawn
++/// count), and the third ring's reference is loaded for `HasLoaded3D` and the walks.
++#[test]
++fn a_wider_streaming_radius_loads_the_same_square_for_scripts() {
++    let f = fixture();
++    let mut g = game(&f, 3);
++    let expected: std::collections::BTreeSet<FormId> = (-3..=3).flat_map(|x| (-3..=3).map(move |y| FormId(cell_id(x, y)))).collect();
++    assert_eq!(g.loaded_cells, expected);
++    assert_eq!(g.grids_to_load(), 7);
++    assert_eq!(num(&mut g, "GetGridsToLoad"), 7.0);
++    assert_eq!(num(&mut g, "TestThreeEastREF.HasLoaded3D"), 1.0, "the third ring is script-loaded");
++}
++
++/// `GetFirstRef`'s kin treat the whole square as loaded: the third ring's references are
++/// walked at `--radius 3` and are persistent-only at the default (T1/T6).
++#[test]
++fn the_reference_walk_follows_the_loaded_square() {
++    let f = fixture();
++    let mut narrow = game(&f, 2);
++    let mut wide = game(&f, 3);
++    // Markers in the player's cell, two and three cells east; depth 3 scans all of them.
++    assert_eq!(num(&mut narrow, "GetNumRefs 0 3 0"), 2.0, "the third ring is not loaded");
++    assert_eq!(num(&mut wide, "GetNumRefs 0 3 0"), 3.0, "the third ring is loaded");
++}
++
++/// The parity shim: `GetInGrid`'s depth default stays at 2 (the 5 × 5 half) whatever the
++/// streaming radius, because that default is what this engine and its goldens were
++/// recorded with. The wiki's default is 0 and its `-1` means uGridsToLoad: a separate
++/// fix that must not ride on the radius (it would change `--radius 2` runs too).
++#[test]
++fn get_in_grid_keeps_its_fixed_depth() {
++    let f = fixture();
++    let mut g = game(&f, 3);
++    assert_eq!(num(&mut g, "TestTwoEastREF.HasLoaded3D"), 1.0);
++    assert_eq!(num(&mut g, "GetInGrid TestTwoEastREF"), 1.0, "default depth 2");
++    assert_eq!(num(&mut g, "TestThreeEastREF.HasLoaded3D"), 1.0);
++    assert_eq!(num(&mut g, "GetInGrid TestThreeEastREF"), 0.0, "depth 2 by contract, not the radius");
++    assert_eq!(num(&mut g, "GetInGrid TestThreeEastREF 3"), 1.0, "an explicit depth reaches it");
++}

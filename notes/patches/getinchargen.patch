@@ -1,0 +1,376 @@
+diff --git a/crates/fnv-game/src/functions/mod.rs b/crates/fnv-game/src/functions/mod.rs
+--- a/crates/fnv-game/src/functions/mod.rs
++++ b/crates/fnv-game/src/functions/mod.rs
+@@ -507,6 +507,10 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
+             (0x126C, "RemoveRecurringFromChallenge", Impl(player::remove_recurring_from_challenge)),
+             (0x10E7, "SetInCharGen", Impl(player::set_in_chargen)),
+             (0x127F, "GetInCharGen", Impl(player::get_in_chargen)),
++            // The older command table's number for GetInCharGen: OldWorldBlues SCPT
++            // 0x010154E8's source says `If ( GetInCharGen == 1 )` and its bytecode calls
++            // 0x127C (the three other scripts call 0x127F). script-functions.md §4.
++            (0x127C, "GetInCharGen", Impl(player::get_in_chargen)),
+             (0x125C, "GetCasinoWinningsLevel", Impl(player::get_casino_winnings_level)),
+             (0x1262, "GetCasinoWinningStage", Impl(player::get_casino_winnings_level)),
+             (0x1229, "SetPCCanUsePowerArmor", Impl(player::set_pc_can_use_power_armor)),
+diff --git a/crates/fnv-game/tests/functions.rs b/crates/fnv-game/tests/functions.rs
+--- a/crates/fnv-game/tests/functions.rs
++++ b/crates/fnv-game/tests/functions.rs
+@@ -2572,6 +2572,21 @@ fn is_actor_detected_reuses_overwrite_forget_and_owner_expiry() {
+     assert_eq!(call(&mut g, 0x102D, Some(CHILD_REF), &[r(ADULT_REF)]), 0.0);
+ }
+ 
++#[test]
++fn get_in_chargen_reads_the_state_and_answers_its_older_opcode_too() {
++    let f = fixture();
++    let mut g = game(&f);
++    // SetInCharGen's flag is the state the wiki says GetInCharGen returns.
++    assert_eq!(call(&mut g, 0x127F, None, &[]), 0.0);
++    assert_eq!(call(&mut g, 0x127C, None, &[]), 0.0);
++    call(&mut g, 0x10E7, None, &[n(1.0)]);
++    assert_eq!(call(&mut g, 0x127F, None, &[]), 1.0);
++    assert_eq!(call(&mut g, 0x127C, None, &[]), 1.0, "the OWB script's older opcode");
++    call(&mut g, 0x10E7, None, &[n(0.0)]);
++    assert_eq!(call(&mut g, 0x127F, None, &[]), 0.0);
++    assert_eq!(call(&mut g, 0x127C, None, &[]), 0.0);
++}
++
+ #[test]
+ fn is_actor_detected_restore_is_cold_until_actual_remeasurement() {
+     let f = fixture();
+diff --git a/crates/fnv-game/tests/synthetic.rs b/crates/fnv-game/tests/synthetic.rs
+--- a/crates/fnv-game/tests/synthetic.rs
++++ b/crates/fnv-game/tests/synthetic.rs
+@@ -1009,7 +1009,7 @@ fn console_functions_are_opcodeless_console_functions_of_the_catalogue() {
+ }
+ 
+ #[test]
+-fn extender_functions_are_extender_rows_of_the_catalogue_and_names_are_unique() {
++fn extender_functions_are_extender_rows_of_the_catalogue_and_a_name_is_one_function() {
+     let (_, j) = catalogue();
+     let rows = j["functions"].as_array().unwrap();
+     let family = |name: &str| {
+@@ -1018,13 +1018,28 @@ fn extender_functions_are_extender_rows_of_the_catalogue_and_names_are_unique()
+     for (name, _) in fnv_game::functions::ext_registry() {
+         assert_eq!(family(name), Some("extender"), "{name}: not an extender function of functions.json");
+     }
+-    let f = fnv_game::functions::registry().iter().map(|r| r.1);
+-    let named = fnv_game::functions::console_registry().iter().chain(fnv_game::functions::ext_registry()).map(|r| r.0);
+-    let mut names: Vec<String> = f.chain(named).map(str::to_ascii_lowercase).collect();
+-    let n = names.len();
+-    names.sort();
+-    names.dedup();
+-    assert_eq!(names.len(), n, "a name is registered twice");
++    // A function may have more than one opcode (GetInCharGen's older 0x127C and its
++    // current 0x127F): one name twice is only a fault when the entries are different
++    // functions.
++    fn same_kind(a: &fnv_game::functions::Kind, b: &fnv_game::functions::Kind) -> bool {
++        use fnv_game::functions::Kind;
++        match (a, b) {
++            (Kind::Impl(x), Kind::Impl(y)) => std::ptr::fn_addr_eq(*x, *y),
++            (Kind::Stub(x), Kind::Stub(y)) | (Kind::NoOp(x), Kind::NoOp(y)) => x == y,
++            _ => false,
++        }
++    }
++    let game = fnv_game::functions::registry().iter().map(|r| (r.1, r.2));
++    let named = fnv_game::functions::console_registry().iter().chain(fnv_game::functions::ext_registry()).map(|r| (r.0, r.1));
++    let mut seen: Vec<(&str, fnv_game::functions::Kind)> = Vec::new();
++    for (name, kind) in game.chain(named) {
++        let prev = seen.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|&(_, k)| k);
++        if let Some(prev) = prev {
++            assert!(same_kind(&prev, &kind), "{name} is registered twice with different functions");
++        } else {
++            seen.push((name, kind));
++        }
++    }
+     // By name, any case, reaches the same entry as by opcode.
+     let by_name = fnv_game::functions::lookup_name("setstage").map(|k| k as *const _);
+     assert_eq!(by_name, fnv_game::functions::lookup(0x1039).map(|k| k as *const _));
+diff --git a/crates/fnv-script/src/table.rs b/crates/fnv-script/src/table.rs
+--- a/crates/fnv-script/src/table.rs
++++ b/crates/fnv-script/src/table.rs
+@@ -389,6 +389,8 @@ impl FunctionTable {
+     }
+ 
+     /// Opcode of a function by name, alias or observed spelling (case-insensitive).
++    /// A function the catalogue gives more than one opcode gives its first, the current
++    /// command table's (GetInCharGen's 0x127F, not its older 0x127C).
+     pub fn by_name(&self, name: &str) -> Option<u16> {
+         self.by_name.get(&name.to_ascii_lowercase()).copied()
+     }
+diff --git a/crates/fnv-script/tests/decode.rs b/crates/fnv-script/tests/decode.rs
+--- a/crates/fnv-script/tests/decode.rs
++++ b/crates/fnv-script/tests/decode.rs
+@@ -348,12 +348,22 @@ fn unknown_bytes_are_kept_raw_and_counted() {
+ #[test]
+ fn unknown_opcode_decodes_with_tagged_values() {
+     let t = table();
+-    let bytes = st(0x127C, &params(1, &n(1)));
++    let bytes = st(0x127E, &params(1, &n(1)));
+     let d = run(&t, &bytes);
+     assert_eq!(d.report.raw_total(), 0);
+     assert_eq!(d.report.issues[0].kind, "unknown_opcode");
+     let u = unit(&[], vec![], bytes);
+-    assert_eq!(text(&t, &u, &d), ["#0x127c 1"]);
++    assert_eq!(text(&t, &u, &d), ["#0x127e 1"]);
++}
++
++#[test]
++fn the_older_get_in_chargen_opcode_decodes_by_name() {
++    let t = table();
++    let bytes = st(0x127C, &[]);
++    let d = run(&t, &bytes);
++    assert!(d.report.issues.iter().all(|i| i.kind != "unknown_opcode"));
++    let u = unit(&[], vec![], bytes);
++    assert_eq!(text(&t, &u, &d), ["getinchargen"]);
+ }
+ 
+ #[test]
+@@ -376,6 +386,10 @@ fn table_lookups() {
+     assert_eq!(t.block_name(0x1A), Some("OnTriggerEnter"));
+     assert_eq!(t.enum_name("actor_value", 57), Some("Assistance"));
+     assert_eq!(t.enum_name("anim_group", 3), Some("Forward"));
++    // GetInCharGen's current opcode is what the compiler emits; the older 0x127C its
++    // OWB caller carries is known too (docs/spec-notes/script-functions.md §4).
++    assert_eq!(t.by_name("GetInCharGen"), Some(0x127F));
++    assert_eq!(t.get(0x127C).map(|f| f.name.as_str()), Some("GetInCharGen"));
+     // Every opcode listed in the encodings exists in the catalogue (checked at load).
+     for f in t.functions.values() {
+         assert!(f.opcode >= 0x1000);
+diff --git a/crates/fnv-script/tests/vm.rs b/crates/fnv-script/tests/vm.rs
+--- a/crates/fnv-script/tests/vm.rs
++++ b/crates/fnv-script/tests/vm.rs
+@@ -367,10 +367,10 @@ fn calls_resolve_references_variables_and_enums() {
+ #[test]
+ fn unknown_opcodes_fail_strict_runs_and_are_skipped_otherwise() {
+     let t = table();
+-    let body = vec![call(0x127C, vec![]), set(short(1), vec![num(1.0)])];
++    let body = vec![call(0x127E, vec![]), set(short(1), vec![num(1.0)])];
+     let mut h = TestHost::default();
+     let e = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 100 }).run(&body).unwrap_err();
+-    assert_eq!(e, VmError::UnknownOpcode(0x127C));
++    assert_eq!(e, VmError::UnknownOpcode(0x127E));
+     let mut h = TestHost::default();
+     Vm::new(&t, &mut h, RunOpts { strict: false, max_steps: 100 }).run(&body).unwrap();
+     assert_eq!(h.locals[&1], Value::Num(1.0));
+diff --git a/docs/spec-notes/script-compiler.md b/docs/spec-notes/script-compiler.md
+--- a/docs/spec-notes/script-compiler.md
++++ b/docs/spec-notes/script-compiler.md
+@@ -144,7 +144,7 @@ shipped source:
+ | 2 | Compiled against an older version of another script (scripts.md §2.5): FalloutNV SCPT 0x00127959, LonesomeRoad SCPT 0x0400AC93. |
+ | 8 | DeadMoney INFO result scripts (0x0101136F, 0x01011369, 0x01010D0B–0x01010D10, begin) write `s` (short) to `iL1`…`iL8`, which the target script now declares `float`. Compiled against an older version too. |
+ | 3 | `player` and `PlayerREF` take each other's entries compared with source order: FalloutNV SCPT 0x0015725D, DeadMoney SCPT 0x01010DD9, 0x0100E883 (§3 rule 8). |
+-| 1 | Opcode 0x127C where the source says GetInCharGen (scripts.md §2.6): OldWorldBlues SCPT 0x030154E8. |
++| 1 | GetInCharGen's older opcode, 0x127C where the source says GetInCharGen (scripts.md §2.6): OldWorldBlues SCPT 0x030154E8. |
+ | 1 | A fourth argument to AddItem after a quoted `"*"`, which the editor dropped (FalloutNV INFO 0x0014DDD7 end) [hypothesis: an argument that is not a value ends the list; one case]. |
+ 
+ Golden: `python tools/capture/oracle_script.py compiled <Data> <the ten masters> -o
+diff --git a/docs/spec-notes/script-functions-catalogue.md b/docs/spec-notes/script-functions-catalogue.md
+--- a/docs/spec-notes/script-functions-catalogue.md
++++ b/docs/spec-notes/script-functions-catalogue.md
+@@ -836,7 +836,7 @@ Columns: opcode (`obs` = observed in shipped bytecode, `xe` = xEdit condition in
+ | ref.[GetFriendHit](https://geckwiki.com/index.php?title=GetFriendHit) | 0x1120 obs | 1 / 1 | 9 | Target:reference | int | Returns how many friendly hits the target actor has made on the calling actor. |
+ | [GetGold](https://geckwiki.com/index.php?title=GetGold) | 0x1030 xe |  |  |  | int | Unused function that would return the player's gold amount; checking the item count of the caps item is the alternative. |
+ | ref.[GetHitLocation](https://geckwiki.com/index.php?title=GetHitLocation) | 0x1187 obs | 1 / 1 | 321 |  | int | Returns an integer index for the body location struck by an actor's most recent hit, with -1 meaning none. |
+-| [GetInCharGen](https://geckwiki.com/index.php?title=GetInCharGen) | 0x127F obs | 3 / 3 |  |  | inCharGen:1/0 | Returns 1 if the character-generation state has been set (via the matching setter), else 0. |
++| [GetInCharGen](https://geckwiki.com/index.php?title=GetInCharGen) | 0x127F 0x127C obs | 4 / 4 |  |  | inCharGen:1/0 | Returns 1 if the character-generation state has been set (via the matching setter), else 0. |
+ | ref.[GetIsFormType](https://geckwiki.com/index.php?title=GetIsFormType) |  |  |  | pFormType:string | bool | Returns 1 if the calling object has the given form type, passed as its four-character signature (e.g. ACTI, CONT, CREA). |
+ | ref.[GetIsObjectType](https://geckwiki.com/index.php?title=GetIsObjectType) | 0x11B1 xe |  | 1 | formType:string | bool | Returns 1 if the calling object is of the given form type, passed as the full type name (e.g. Activator, Container). |
+ | ref.[GetIsPlayableRace](https://geckwiki.com/index.php?title=GetIsPlayableRace) | 0x10FE xe |  |  |  | bool | Returns 1 if the calling NPC's race is a playable race, 0 for races such as ghouls or raider-specific races; takes no parameter. |
+diff --git a/docs/spec-notes/script-functions.md b/docs/spec-notes/script-functions.md
+--- a/docs/spec-notes/script-functions.md
++++ b/docs/spec-notes/script-functions.md
+@@ -192,11 +192,13 @@ unknown; do not guess them.
+   IsDLCInstalled (0x126F), SwapTexture (0x1269). Their behaviour is undocumented. Treat
+   them as `[hypothesis]` from their names until observed in game.
+ 
+-**Anomaly** [observed]: `GetInCharGen` compiles to 0x127F in three Old World Blues scripts
+-and to 0x127C in one (OldWorldBlues.esm SCPT 0x010154E8). 0x127C is the only unresolved
+-opcode. A possible cause is a script compiled against an older command table, or source
+-edited after compiling [hypothesis]. The runtime should dispatch on opcode, not name, so
+-treat 0x127C as unknown until a source explains it.
++**An older opcode** [observed]: `GetInCharGen` compiles to 0x127F in three Old World Blues
++scripts and to 0x127C in one (OldWorldBlues.esm SCPT 0x010154E8). That script's shipped
++source says `If ( GetInCharGen == 1 )` and its SCDA calls 0x127C, so the pairing is not an
++alignment accident; a compiler on an older command table is the likely cause [hypothesis].
++The catalogue keeps both numbers on the function (`opcodes: ["0x127F", "0x127C"]`, the
++current one first), so the runtime dispatches 0x127C as `GetInCharGen` too and the decoder
++names it. No unresolved opcode is left in the masters.
+ 
+ Conditions: CTDA stores the same index as a u16 at byte 8 [documented: xEdit]. The
+ masters use 138 distinct vanilla condition functions in 80,333 conditions. The runtime
+@@ -222,6 +224,10 @@ Top level: `sources`, `scan` (alignment statistics), `statement_opcodes`, `begin
+ | `summary`, `notes[]`, `bugs[]` | our paraphrase of the wiki page; `bugs` = original-engine quirks reported there | documented (paraphrased) |
+ | `categories`, `console_only`, `wiki_condition_func` | wiki metadata | documented |
+ 
++A function with more than one opcode lists the current command table's first, which is what
++`by_name` gives the compiler; an older number the shipped bytecode also uses follows it
++(GetInCharGen: 0x127F, then 0x127C).
++
+ The wiki's argument types are free-form (`0/1`, `x/y/z`, `StatName`, `baseform`, …).
+ `kind` is a rough grouping; the bytecode encoding (§3.2) is what decides.
+ 
+@@ -257,7 +263,7 @@ The wiki's argument types are free-form (`0/1`, `x/y/z`, `StatName`, `baseform`,
+   reading the bytecode back (a valid observation, but the owner decides).
+ - ~~The 10 scripts whose line count does not match~~: lines without a letter or digit
+   produce no statement; each script is explained in scripts.md §3.4. The GetInCharGen
+-  anomaly (§4) stays open: the decoder keeps 0x127C as an unknown opcode.
++  anomaly is resolved (§4): 0x127C is its older opcode, catalogued beside 0x127F.
+ - Block names for the unused event codes 0x0B, 0x0D, 0x0E and 0x1D.
+ - ~~A Rust reader for this format~~: `crates/fnv-script` (Layer 5, scripts.md).
+ - Parameter lists the wiki leaves out: ShowCaravanMenu, SetNPCRadio, StartCannibal,
+diff --git a/docs/spec-notes/scripts.md b/docs/spec-notes/scripts.md
+--- a/docs/spec-notes/scripts.md
++++ b/docs/spec-notes/scripts.md
+@@ -165,8 +165,8 @@ script-functions.md §7 "parameter encodings beyond r/n"]:
+ 
+ `crates/fnv-script/data/encodings.json` (`fnv.script.encodings/1`) lists the 35
+ functions with a parameter that is not a value, with the spellings of the enum codes the
+-shipped source uses. Every other function called by shipped scripts (319 functions, plus
+-the unknown opcode 0x127C) decodes with values only [observed]. The functions and calls (statement + expression calls):
++shipped source uses. Every other function called by shipped scripts (319 functions)
++decodes with values only [observed]. The functions and calls (statement + expression calls):
+ 
+ - **axis**: Rotate 4, GetPos 82, SetPos 148, GetAngle 10, SetAngle 50.
+ - **enum, actor value**: GetActorValue 515, SetActorValue 730, ModActorValue 62,
+@@ -270,9 +270,9 @@ Markers without a matching If are accepted by the compiler and kept in place
+ How the original engine runs these markers is open [hypothesis: an EndIf with nothing
+ open does nothing; a marker reached at the end of a taken branch ends the chain].
+ 
+-Opcode 0x127C (one call, OldWorldBlues SCPT 0x030154E8, source `GetInCharGen`) has no
+-function in the table (script-functions.md §4 anomaly). It decodes as a call with the
+-unknown opcode and value parameters.
++Opcode 0x127C (one call, OldWorldBlues SCPT 0x030154E8, source `GetInCharGen`) is
++`GetInCharGen`'s older number: the catalogue keeps it beside the current 0x127F
++(script-functions.md §4), so it decodes as a named call with no parameters.
+ 
+ ### 2.7 Decoder report
+ 
+@@ -348,7 +348,7 @@ Everything is lower-case except FormIDs.
+ 
+ Atoms:
+ - **function**: the catalogue name of the opcode (`functions.json` `name`), lower-case
+-  (`setav` prints `setactorvalue`); an opcode not in the table prints `#0x127c`.
++  (`setav` prints `setactorvalue`); an opcode not in the table prints `#0x127e`.
+ - **reference list entry**: the load-order FormID `0x%08X` of an `SCRO`; the variable
+   name of an `SCRV`.
+ - **local variable**: its declared name; **global**: the GLOB's FormID; **another
+@@ -458,7 +458,7 @@ the decoder's reading is the bytes' [observed, each checked]:
+ | 32 | The catalogue documents fewer parameters than the function takes, so the oracle cuts real arguments: ShowCaravanMenu (wiki: none; compiled with 3), SetNPCRadio (1; compiled with 2), StartCannibal, EnableLoadingMenu, Unlock (none; compiled with 1). A gap in `functions.json`, not in the decoder. |
+ | 7 | The form was renamed after the script was compiled; the reference list keeps the FormID, the source the old Editor ID: DeadMoney QUST 0x01013AA5 stage 21 (NVDLC01DeanPlayerChairREF), DeadMoney SCPT 0x0100636B (HologramStopPackage), FalloutNV REFR 0x001551B2 and 0x001551B3 patrols (TenofSpades/BetsyArrivalMarker), HonestHearts SCPT 0x0200B667 (NVDLC02SorrowMQ05REF), 0x0200F8EF (NVDLC02JoshuaGrahamLeaveForceGreetPackage), OldWorldBlues SCPT 0x0300D592 (NVDLC03SinkNukaColaMachineMsg). |
+ | 2 | Compiled against an older version of another script (§2.5): FalloutNV SCPT 0x00127959, LonesomeRoad SCPT 0x0400AC93. |
+-| 1 | Opcode 0x127C where the source says GetInCharGen (§2.6): OldWorldBlues SCPT 0x030154E8. |
++| 1 | GetInCharGen's older opcode, 0x127C where the source says GetInCharGen (§2.6): OldWorldBlues SCPT 0x030154E8. |
+ | 1 | An argument to a Begin block that takes none (`begin ScriptEffectStart EncHArchimedesEffect`, FalloutNV SCPT 0x0011F676), dropped by the compiler. |
+ | 1 | A fourth argument to AddItem after a quoted `"*"` (FalloutNV INFO 0x0014DDD7 end); the compiler kept two. |
+ 
+@@ -553,9 +553,9 @@ function does. Tests run the VM in strict mode; the game runs it in lenient mode
+ - **Return ends the script for this run**, not just its block: a later block of the same
+   event does not run [documented: GECK wiki Adding an Options Menu, owner export 2026-10-09; script-language.md
+   §7.3 row 2, which lists the five shipped units where this can matter].
+-- **Unknown opcodes** (not in `functions.json`; one in the masters, 0x127C, §2.6) and
+-  `Raw` pieces: strict runs fail; lenient runs skip the call (value 0) and trace
+-  `skipped`.
++- **Unknown opcodes** (not in `functions.json`; none in the masters now that 0x127C is
++  GetInCharGen's older number, §2.6) and `Raw` pieces: strict runs fail; lenient runs skip
++  the call (value 0) and trace `skipped`.
+ - **Step budget**: each statement and call counts; a run stops after
+   `RunOpts::max_steps` (100,000) with a `script_error`. Scripts have no loops, so only a
+   runaway chain through the host (a stage result setting stages) can reach it. Nested
+diff --git a/schemas/script/functions.json b/schemas/script/functions.json
+--- a/schemas/script/functions.json
++++ b/schemas/script/functions.json
+@@ -49,10 +49,10 @@
+   {"code": "0x0024", "block": "OnFire", "scripts": 6}
+  ],
+  "opcode_conflicts": [],
+- "unresolved_opcodes": [
+-  {"opcode": "0x127C", "calls": 1}
++ "unresolved_opcodes": [],
++ "anomalies": [
++  {"function": "GetInCharGen", "opcodes": ["0x127F", "0x127C"]}
+  ],
+- "anomalies": [],
+  "functions": [
+   {"name": "Abs", "page": "Abs", "origin": "GECK1", "returns": {"type": "float", "name": null}, "params": [{"name": "x", "type": "float", "kind": "float"}], "categories": ["Functions", "Functions (FO3)", "Functions (GECK)", "Math Functions"], "family": "vanilla", "wiki": "https://geckwiki.com/index.php?title=Abs", "opcodes": ["0x1221"], "opcode_evidence": "observed", "script_calls": 67, "scripts_using": 21, "summary": "Takes a float and returns its absolute value; not called on a reference."},
+   {"name": "Activate", "page": "Activate", "origin": "GECK1", "calling_reference": "[Object]", "returns": {"type": "void", "name": null}, "params": [{"name": "ActionRef", "type": "ref", "kind": "reference", "optional": true}, {"name": "RunOnActivateBlockFlag", "type": "int", "kind": "int", "optional": true}], "categories": ["Functions", "Functions (FO3)", "Functions (GECK)", "Object Functions", "Savebaked Functions"], "family": "vanilla", "wiki": "https://geckwiki.com/index.php?title=Activate", "opcodes": ["0x100D"], "opcode_evidence": "observed", "script_calls": 1309, "scripts_using": 643, "summary": "Triggers the activation event of the calling object, optionally naming the activating reference and choosing whether the script's activation block runs or default activation happens.", "notes": ["ActionRef omitted: the calling reference's existing action ref is used; if it has none, nothing is activated.", "RunOnActivateBlockFlag 0 or omitted gives default activation (NPCs start dialogue, containers and doors open, items are taken by the player) and skips the script's activation block.", "Flag 1 runs the object's activation block instead of default activation and requires an ActionRef; the target script runs immediately, delaying the caller's next line.", "Passing the player as argument does not activate the player; the caller is activated with the player stored as its activator.", "Activating an item with an enabled NPC as activator makes that NPC pick it up, even if unconscious; containers do not."], "bugs": ["Flag 0 on an object lacking an activation block (or any script) permanently stops normal activation of it, e.g. containers cannot be opened and NPCs cannot be talked to again.", "Showing a message box in a container's activation block then activating it afterwards leaves the player stuck in an unusable inventory screen.", "Activating a stacked item in an inventory with the player as activator moves one item and destroys the rest of the stack."]},
+@@ -220,7 +220,7 @@
+   {"name": "GetIgnoreFriendlyHits", "page": "GetIgnoreFriendlyHits", "origin": "GECK1", "returns": {"type": "int", "name": "ignoringFriendlyHits"}, "categories": ["AI Functions", "Actor Functions", "Condition Functions", "Functions", "Functions (FO3)", "Functions (GECK)"], "family": "vanilla", "wiki": "https://geckwiki.com/index.php?title=GetIgnoreFriendlyHits", "condition_index": 338, "xedit_param_types": [], "opcodes": ["0x1152"], "opcode_evidence": "observed", "script_calls": 1, "scripts_using": 1, "observed_spellings": ["Gifh"], "summary": "Returns 1 if the actor is set to ignore friendly hits, else 0."},
+   {"name": "GetInCell", "page": "GetInCell", "origin": "GECK1", "calling_reference": "[Actor]", "returns": {"type": "int", "name": "0, 1"}, "params": [{"name": "", "type": "CellID", "kind": "form"}], "categories": ["Actor Functions", "Actor State Functions", "Cell Functions", "Condition Functions", "Functions", "Functions (FO3)", "Functions (GECK)"], "family": "vanilla", "wiki": "https://geckwiki.com/index.php?title=GetInCell", "condition_index": 67, "xedit_param_types": ["ptCell"], "opcodes": ["0x1043"], "opcode_evidence": "observed", "script_calls": 282, "scripts_using": 128, "condition_uses": 1000, "summary": "Returns 1 if the actor's current cell name begins with the given cell name, else 0.", "notes": ["Only interior cell names are accepted as the argument; exterior cells do not work.", "To cover related interior and exterior cells under one prefix, a dummy interior cell with that name may be needed."]},
+   {"name": "GetInCellParam", "page": "GetInCellParam", "origin": "GECK1", "returns": {"type": "int", "name": "0, 1"}, "params": [{"name": "Cell", "type": "EditorID", "kind": "string"}, {"name": "Actor", "type": "RefID", "kind": "reference"}], "categories": ["Actor Functions", "Actor State Functions", "Cell Functions", "Condition Functions", "Functions", "Functions (FO3)", "Functions (GECK)"], "family": "vanilla", "wiki": "https://geckwiki.com/index.php?title=GetInCellParam", "condition_index": 230, "xedit_param_types": ["ptCell", "ptReference"], "opcodes": ["0x10E6"], "opcode_evidence": "xedit_index", "condition_uses": 18, "summary": "Like GetInCell but not called on a reference: returns 1 if the actor passed as the second argument is in a cell matching the given cell name.", "notes": ["Only interior cell names are accepted as the cell argument; exteriors do not work.", "Matching is by name prefix, so one name can cover many related interior cells."]},
+-  {"name": "GetInCharGen", "page": "GetInCharGen", "origin": "VEGAS1", "returns": {"type": "inCharGen:1/0", "name": null}, "categories": ["Condition Functions", "Functions", "Functions (Vegas)"], "family": "vanilla", "wiki": "https://geckwiki.com/index.php?title=GetInCharGen", "opcodes": ["0x127F"], "opcode_evidence": "observed", "script_calls": 3, "scripts_using": 3, "summary": "Returns 1 if the character-generation state has been set (via the matching setter), else 0.", "notes": ["Not usable as a condition on actor effects."]},
++  {"name": "GetInCharGen", "page": "GetInCharGen", "origin": "VEGAS1", "returns": {"type": "inCharGen:1/0", "name": null}, "categories": ["Condition Functions", "Functions", "Functions (Vegas)"], "family": "vanilla", "wiki": "https://geckwiki.com/index.php?title=GetInCharGen", "opcodes": ["0x127F", "0x127C"], "opcode_evidence": "observed", "script_calls": 4, "scripts_using": 4, "summary": "Returns 1 if the character-generation state has been set (via the matching setter), else 0.", "notes": ["Not usable as a condition on actor effects."]},
+   {"name": "GetInFaction", "page": "GetInFaction", "origin": "GECK1", "calling_reference": "[actor:ref]", "returns": {"type": "int", "name": "inFaction"}, "params": [{"name": "faction", "type": "baseform", "kind": "form"}], "categories": ["Actor Functions", "Condition Functions", "Faction Functions", "Functions", "Functions (FO3)", "Functions (GECK)"], "family": "vanilla", "wiki": "https://geckwiki.com/index.php?title=GetInFaction", "condition_index": 71, "xedit_param_types": ["ptFaction"], "opcodes": ["0x1047"], "opcode_evidence": "observed", "script_calls": 186, "scripts_using": 83, "condition_uses": 3582, "summary": "Returns 1 if the calling actor belongs to the given faction, else 0.", "notes": ["When used as a dialogue condition, it overrides the Allow Default Dialogue flag restriction."]},
+   {"name": "GetINISetting", "page": "GetINISetting", "origin": "CONSOLENV", "returns": {"type": "void", "name": null}, "params": [{"name": "\"Setting", "type": "Section\"", "kind": "other"}], "console_only": true, "categories": ["Console Functions", "File Functions", "INI Functions"], "family": "vanilla", "wiki": "https://geckwiki.com/index.php?title=GetINISetting", "summary": "Outputs the current value of an INI setting given as setting name and section; console-only, with no return value.", "bugs": ["Does not work correctly for some renderer-related INI settings, such as the full-screen flag."]},
+   {"name": "GetInSameCell", "page": "GetInSameCell", "origin": "GECK1", "calling_reference": "Actor", "returns": {"type": "bool", "name": null}, "params": [{"name": "Target", "type": "Actor", "kind": "form"}], "categories": ["Actor State Functions", "Cell Functions", "Condition Functions", "Functions", "Functions (FO3)", "Functions (GECK)"], "family": "vanilla", "wiki": "https://geckwiki.com/index.php?title=GetInSameCell", "condition_index": 32, "xedit_param_types": ["ptReference"], "opcodes": ["0x1020"], "opcode_evidence": "observed", "script_calls": 99, "scripts_using": 48, "condition_uses": 33, "summary": "Returns 1 when the calling reference and the target actor occupy one cell, else 0.", "notes": ["In exteriors it returns false for adjacent actors separated by a cell boundary, so a grid-based check is better.", "Passing an NPC or creature base form is accepted but makes the script fail; use a reference."]},
+diff --git a/tools/capture/script_functions.py b/tools/capture/script_functions.py
+--- a/tools/capture/script_functions.py
++++ b/tools/capture/script_functions.py
+@@ -921,11 +921,22 @@ def canonical_map(wiki, xedit):
+ 
+ MIN_SPELLING_USES = 3   # an undocumented spelling needs this many aligned call lines
+ 
++# Opcodes the shipped bytecode uses for a function the current command table gives another
++# number. 0x127C is GetInCharGen in older builds: OldWorldBlues SCPT 0x010154E8's source
++# says `If ( GetInCharGen == 1 )` and its SCDA calls 0x127C, while the three other scripts
++# that ask it call 0x127F (script-functions.md §4).
++OPCODE_ALIASES = {0x127C: "getinchargen"}
++
+ 
+ def resolve_opcodes(scan, canon, xedit):
+     """Opcode -> function key, plus spellings, undocumented names and leftovers."""
+     resolved, spellings, extra, conflicts = {}, collections.defaultdict(collections.Counter), {}, []
+-    for op in sorted(set(scan["top"]) | set(scan["expr"])):
++    ops = set(scan["top"]) | set(scan["expr"])
++    ops |= set(OPCODE_ALIASES) & set(scan["calls"])
++    for op in sorted(ops):
++        if op in OPCODE_ALIASES and op not in scan["top"] and op not in scan["expr"]:
++            resolved[op] = OPCODE_ALIASES[op]
++            continue
+         known, unknown = collections.Counter(), collections.Counter()
+         shown = {}
+         for tok, c in scan["top"].get(op, {}).items():
+@@ -1001,7 +1012,10 @@ def build(wiki, scan, xedit, notes):
+             e["condition_index"] = xi[0]
+             e["xedit_param_types"] = xi[1]
+         if ops:
+-            e["opcodes"] = [f"0x{o:04X}" for o in sorted(ops)]
++            # The current command table's number first (the one by_name gives the
++            # compiler); an older number the bytecode also uses comes after it
++            # (GetInCharGen 0x127F, then its older 0x127C).
++            e["opcodes"] = [f"0x{o:04X}" for o in sorted(ops, key=lambda o: (o in OPCODE_ALIASES, o))]
+             e["opcode_evidence"] = "observed"
+             if len(ops) > 1:
+                 anomalies.append({"function": e["name"], "opcodes": e["opcodes"]})
+diff --git a/tools/capture/tests/test_script_functions.py b/tools/capture/tests/test_script_functions.py
+--- a/tools/capture/tests/test_script_functions.py
++++ b/tools/capture/tests/test_script_functions.py
+@@ -213,5 +213,29 @@ class EndToEnd(unittest.TestCase):
+         self.assertIn("| ref.[FrobWidget]", sf.render_md(doc))
+ 
+ 
++class OlderOpcodes(unittest.TestCase):
++    def test_get_in_chargen_keeps_its_older_opcode(self):
++        # OldWorldBlues SCPT 0x010154E8's source says `If ( GetInCharGen == 1 )` and its
++        # bytecode calls 0x127C; the three other scripts call 0x127F.
++        canon = {"getinchargen": "getinchargen"}
++        scan = {"top": {0x127F: {"GetInCharGen": 3}}, "expr": {},
++                "calls": {0x127C: 1, 0x127F: 3},
++                "scripts": {0x127C: 1, 0x127F: 3},
++                "begin": {}, "statements": {}, "ctda": {}, "stats": {}}
++        resolved, _, _, _ = sf.resolve_opcodes(scan, canon, {})
++        self.assertEqual(resolved, {0x127C: "getinchargen", 0x127F: "getinchargen"})
++        wiki = [{"name": "GetInCharGen", "page": "GetInCharGen", "origin": "VEGAS1",
++                 "categories": []}]
++        doc = sf.build(wiki, scan, {}, {})
++        row = doc["functions"][0]
++        # The current command table's number first: the compiler's by_name picks it.
++        self.assertEqual(row["opcodes"], ["0x127F", "0x127C"])
++        self.assertEqual(row["script_calls"], 4)
++        self.assertEqual(row["scripts_using"], 4)
++        self.assertEqual(doc["unresolved_opcodes"], [])
++        self.assertEqual(doc["anomalies"], [
++            {"function": "GetInCharGen", "opcodes": ["0x127F", "0x127C"]}])
++
++
+ if __name__ == "__main__":
+     unittest.main()

@@ -1,0 +1,283 @@
+--- a/engine/nvforever/Cargo.toml	2026-11-16 04:07:23
++++ b/engine/nvforever/Cargo.toml	2026-11-16 04:07:29
+@@ -81,6 +81,12 @@
+ # MIT/Apache-2.0.
+ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Com"] }
+ 
++[target.'cfg(target_vendor = "apple")'.dependencies]
++# The machine's RAM and this process's footprint (memory_budget.rs): `sysctlbyname`'s
++# `hw.memsize`, `host_statistics64`'s `vm_statistics64` and `proc_pid_rusage`'s
++# `ri_phys_footprint`. A version already in the build (MIT/Apache-2.0).
++libc = "0.2"
++
+ [target.'cfg(target_os = "linux")'.dependencies]
+ # [design, #2249] Optional NVML at runtime; reuse engine/Cargo.lock's libloading.
+ libloading = "0.8.9"
+--- a/engine/nvforever/src/memory_budget.rs	2026-11-16 04:07:23
++++ b/engine/nvforever/src/memory_budget.rs	2026-11-16 04:09:46
+@@ -44,6 +44,16 @@
+ //! Test aids, since there is no small machine to test on: `NVF_PLAY_TEST_VRAM_MB=<MB>` and
+ //! `NVF_PLAY_TEST_RAM_MB=<MB>` take the GPU budget and the RAM as at most that (the RAM's
+ //! free part shrinks by what was taken off).
++//!
++//! **Apple platforms** read neither figure the way the rest does. `/proc/meminfo` has no
++//! macOS counterpart: the RAM is `hw.memsize` (sysctl) and what is free now is the VM's
++//! free, inactive, speculative and purgeable pages (`host_statistics64`, `HOST_VM_INFO64`
++//! — the pages the machine would hand out or drop without paging, what Activity Monitor
++//! calls free), read by [`apple`] through `libc`. And an Apple GPU is integrated: its
++//! device-local heap is a carve-out of that same RAM, so its "budget" is the machine's RAM
++//! and this process's use of it is its footprint (`proc_pid_rusage`'s `ri_phys_footprint`),
++//! not a driver's per-heap figure. The GPU check is then the RAM check seen from this
++//! process's side, and the log's start-up line says so.
+ 
+ use bevy::prelude::*;
+ use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
+@@ -85,6 +95,11 @@
+     /// sysfs), which is not this process's to compare with the budget.
+     pub vram_use_mb: Option<(u64, u64)>,
+     pub ram_share: Option<f64>,
++    /// This process's physical footprint, MB (Apple: `proc_pid_rusage`'s
++    /// `ri_phys_footprint`, the figure Activity Monitor shows as the process's memory);
++    /// `None` where it is not read. The measuring aids' RSS, and the "this process's use"
++    /// half of the unified-memory budget above.
++    pub footprint_mb: Option<u64>,
+     /// The test aids' caps (MB), applied again at each check.
+     aid_vram: Option<u64>,
+     aid_ram: Option<u64>,
+@@ -180,13 +195,28 @@
+     (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some((m.ullTotalPhys / MB, m.ullAvailPhys / MB))
+ }
+ 
+-#[cfg(not(windows))]
++#[cfg(windows)]
+ fn read_ram() -> Option<(u64, u64)> {
++    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
++    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..unsafe { std::mem::zeroed() } };
++    // SAFETY: `m` is a MEMORYSTATUSEX with its length set, as the call asks.
++    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some((m.ullTotalPhys / MB, m.ullAvailPhys / MB))
++}
++
++/// Linux reads `/proc/meminfo`; Apple platforms read the same two figures from Mach
++/// (below); anywhere else there is no source and the caller gets `None`.
++#[cfg(all(not(windows), not(target_vendor = "apple")))]
++fn read_ram() -> Option<(u64, u64)> {
+     meminfo_ram(&std::fs::read_to_string("/proc/meminfo").ok()?)
+ }
+ 
++#[cfg(target_vendor = "apple")]
++fn read_ram() -> Option<(u64, u64)> {
++    apple::ram()
++}
++
+ /// `MemTotal` and `MemAvailable` from `/proc/meminfo`, kB, as MB: (total, free now).
+-#[cfg(not(windows))]
++#[cfg(all(not(windows), not(target_vendor = "apple")))]
+ fn meminfo_ram(text: &str) -> Option<(u64, u64)> {
+     fn kb(text: &str, key: &str) -> Option<u64> {
+         let line = text.lines().find(|l| l.starts_with(key))?;
+@@ -203,6 +233,90 @@
+     1.0 - free as f64 / cap.max(1) as f64
+ }
+ 
++/// Apple platforms' RAM and this process's footprint, from Mach: `hw.memsize`,
++/// `host_statistics64`'s `vm_statistics64` and `proc_pid_rusage`'s `rusage_info_v4`.
++/// [documented: XNU `sysctl`'s `hw.memsize`; `mach/host_info.h`'s `vm_statistics64`;
++/// `libproc.h`'s `proc_pid_rusage`, whose `ri_phys_footprint` is Activity Monitor's
++/// "Memory" for the process.]
++#[cfg(target_vendor = "apple")]
++mod apple {
++    use super::MB;
++    use std::ffi::c_void;
++
++    /// The machine's RAM: (total, free now), MB.
++    ///
++    /// Free now is the pages the machine can hand out or drop without paging: the VM's
++    /// free, inactive, speculative and purgeable pages. That is `/proc/meminfo`'s
++    /// `MemAvailable` in meaning (`MemFree` alone would leave a machine that caches
++    /// everything looking nearly full, which on macOS is always the case).
++    pub fn ram() -> Option<(u64, u64)> {
++        let page = page_bytes()?;
++        let total = total_bytes()?;
++        let free = free_bytes(page)?.min(total);
++        Some((total / MB, free / MB))
++    }
++
++    /// The machine's RAM, bytes: `hw.memsize`.
++    pub fn total_bytes() -> Option<u64> {
++        let mut size: u64 = 0;
++        let mut len = std::mem::size_of::<u64>();
++        // SAFETY: the name is a NUL-terminated C string; `size` and `len` are live, and
++        // `len` is the number of bytes `sysctlbyname` may write into `size`.
++        let rc = unsafe {
++            libc::sysctlbyname(b"hw.memsize\0".as_ptr() as *const libc::c_char, &mut size as *mut u64 as *mut c_void, &mut len, std::ptr::null_mut(), 0)
++        };
++        (rc == 0 && size > 0).then_some(size)
++    }
++
++    /// A VM page, bytes.
++    fn page_bytes() -> Option<u64> {
++        // SAFETY: `sysconf` may be called from any thread and reads no memory of ours.
++        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
++        (page > 0).then_some(page as u64)
++    }
++
++    /// The pages free now, bytes: `free + inactive + speculative + purgeable`.
++    fn free_bytes(page: u64) -> Option<u64> {
++        let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
++        let mut count = libc::HOST_VM_INFO64_COUNT;
++        // SAFETY: `mach_host_self` is this task's host port; `stats` is a live
++        // `vm_statistics64` and `count` its length in integers, as the call expects.
++        let rc = unsafe {
++            libc::host_statistics64(
++                libc::mach_host_self(),
++                libc::HOST_VM_INFO64,
++                &mut stats as *mut libc::vm_statistics64 as *mut libc::integer_t,
++                &mut count,
++            )
++        };
++        if rc != libc::KERN_SUCCESS {
++            return None;
++        }
++        let pages = u64::from(stats.free_count) + u64::from(stats.inactive_count) + u64::from(stats.speculative_count) + u64::from(stats.purgeable_count);
++        Some(pages.saturating_mul(page))
++    }
++
++    /// This process's physical footprint, bytes: `ri_phys_footprint`.
++    pub fn footprint_bytes() -> Option<u64> {
++        let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
++        // SAFETY: `info` is a live `rusage_info_v4`, written whole by the call as
++        // `RUSAGE_INFO_V4` asks (the buffer is passed as `rusage_info_t *`).
++        let rc = unsafe { libc::proc_pid_rusage(std::process::id() as libc::c_int, libc::RUSAGE_INFO_V4, &mut info as *mut libc::rusage_info_v4 as *mut libc::rusage_info_t) };
++        (rc == 0 && info.ri_phys_footprint > 0).then_some(info.ri_phys_footprint)
++    }
++}
++
++/// This process's footprint, MB, where the platform reads it.
++#[cfg(target_vendor = "apple")]
++fn footprint_mb() -> Option<u64> {
++    apple::footprint_bytes().map(|b| b / MB)
++}
++
++#[cfg(not(target_vendor = "apple"))]
++fn footprint_mb() -> Option<u64> {
++    None
++}
++
+ /// The GPU's heaps from `VK_EXT_memory_budget` and whether it is integrated, or why not.
+ #[cfg(not(target_vendor = "apple"))]
+ fn read_heaps(device: &RenderDevice) -> Result<Vec<Heap>, String> {
+@@ -248,7 +362,7 @@
+ /// The GPU budget and this process's use of it, MB, or why not.
+ fn read_vram(device: Option<&RenderDevice>, integrated: bool, pci_bus_id: Option<&str>) -> Result<Vram, String> {
+     if integrated {
+-        return Err("an integrated GPU: its memory is the RAM".into());
++        return unified_vram();
+     }
+     let from_extension = read_heaps(device.ok_or("no render device")?)
+         .and_then(|heaps| device_local(&heaps, false).ok_or_else(|| "no device-local heap budget".to_string()));
+@@ -263,6 +377,32 @@
+     }
+ }
+ 
++/// An integrated GPU's memory is the machine's RAM, so its budget is the RAM's total and
++/// this process's use of it is its footprint: the same memory [`RAM_PRESSURE`] watches,
++/// seen from this process's side. Apple platforms read both (the Apple module above).
++#[cfg(target_vendor = "apple")]
++fn unified_vram() -> Result<Vram, String> {
++    let (total_mb, _) = read_ram().ok_or("an integrated GPU whose RAM was not read")?;
++    Ok(Vram {
++        budget_mb: total_mb,
++        used_mb: footprint_mb(),
++        source: "unified memory: the machine's RAM, Metal having no VK_EXT_memory_budget".into(),
++        detail: Some(
++            "an integrated GPU's memory is the machine's RAM: the budget is the RAM and this process's use is its \
++             footprint (proc_pid_rusage's ri_phys_footprint), so the GPU check is the RAM check seen from this \
++             process's side"
++                .into(),
++        ),
++    })
++}
++
++/// Off Apple platforms an integrated GPU gives no GPU budget: its memory is the RAM, which
++/// [`RAM_PRESSURE`] watches.
++#[cfg(not(target_vendor = "apple"))]
++fn unified_vram() -> Result<Vram, String> {
++    Err("an integrated GPU: its memory is the RAM".into())
++}
++
+ /// The budget read where the driver does not give the extension's figures: amdgpu's sysfs
+ /// (Linux) has the card's VRAM, and its per-client fdinfo has this process's share of it.
+ #[cfg(not(windows))]
+@@ -425,7 +565,7 @@
+     }
+     let vram_use_mb = vram.as_ref().ok().and_then(|v| v.used_mb.map(|used| (used, vram_mb.unwrap_or(v.budget_mb))));
+     let ram_in_use = ram.map(|r| ram_share(r, aid_ram));
+-    *budget = MemoryBudget { vram_mb, vram_use_mb, ram_share: ram_in_use, aid_vram, aid_ram, base, pressed: false };
++    *budget = MemoryBudget { vram_mb, vram_use_mb, ram_share: ram_in_use, footprint_mb: footprint_mb(), aid_vram, aid_ram, base, pressed: false };
+     commands.insert_resource(base);
+ }
+ 
+@@ -451,6 +591,7 @@
+     let ram = read_ram();
+     budget.vram_use_mb = gpu.map(|(b, used)| (used, b));
+     budget.ram_share = ram.map(|r| ram_share(r, budget.aid_ram));
++    budget.footprint_mb = footprint_mb();
+     let mut shares = Vec::new();
+     if let Some((b, used)) = gpu {
+         shares.push((used as f64 / b.max(1) as f64, GPU_PRESSURE));
+@@ -478,7 +619,19 @@
+ mod tests {
+     use super::*;
+ 
++    /// The Apple RAM read: a total that is a machine's, and no more free than that; the
++    /// footprint is this process's and smaller than the machine.
++    #[cfg(target_vendor = "apple")]
+     #[test]
++    fn mach_gives_the_ram_and_no_more_free_than_it() {
++        let (total, free) = apple::ram().expect("hw.memsize and host_statistics64 read");
++        assert!(total > 1024, "a machine with more than a GB: {total} MB");
++        assert!(free <= total, "free {free} MB is part of the total {total} MB");
++        let footprint = footprint_mb().expect("proc_pid_rusage reads this process");
++        assert!(footprint > 0 && footprint < total, "this process holds {footprint} MB of {total} MB");
++    }
++
++    #[test]
+     fn keep_limits_scale_with_the_smaller_budget_share() {
+         let full = KeepLimits::default();
+         assert_eq!(limits_for(Some(48 * 1024), Some(12 * 1024)), full, "the owner's machine");
+@@ -491,7 +644,7 @@
+ 
+     /// The Linux RAM read: `/proc/meminfo`'s two lines, kB as MB; another key that starts the
+     /// same way, or a missing line, does not fool it.
+-    #[cfg(not(windows))]
++    #[cfg(all(not(windows), not(target_vendor = "apple")))]
+     #[test]
+     fn meminfo_gives_the_ram_and_what_of_it_is_available() {
+         let sample = "MemTotal:       32143116 kB\nMemFree:         1234567 kB\n\
+--- a/engine/nvforever/src/graphics.rs	2026-11-16 04:07:23
++++ b/engine/nvforever/src/graphics.rs	2026-11-16 04:09:21
+@@ -485,7 +485,7 @@
+             app.init_resource::<nvf_play::phys_load::PhysLoad>();
+             // (time in this period, time counted, slowest, frames counted, cycle index)
+             #[allow(clippy::type_complexity)]
+-            app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut g: ResMut<Graphics>, sky: Res<SkyState>, store: Res<bevy::diagnostic::DiagnosticsStore>, lights: Query<(Option<&Name>, &DirectionalLight, &bevy::camera::visibility::CascadesVisibleEntities)>, views: Query<Option<&Name>, With<Camera>>, mut acc: Local<(f32, f32, f32, u32, usize)>, mut start_shadows: Local<Option<(bool, f32, usize, f32)>>, thin: Res<crate::shadow_thin::ShadowThin>, refs: Query<&nvf_play::RefVisual>, mut phys_load: ResMut<nvf_play::phys_load::PhysLoad>| {
++            app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut g: ResMut<Graphics>, sky: Res<SkyState>, store: Res<bevy::diagnostic::DiagnosticsStore>, lights: Query<(Option<&Name>, &DirectionalLight, &bevy::camera::visibility::CascadesVisibleEntities)>, views: Query<Option<&Name>, With<Camera>>, mut acc: Local<(f32, f32, f32, u32, usize)>, mut start_shadows: Local<Option<(bool, f32, usize, f32)>>, thin: Res<crate::shadow_thin::ShadowThin>, refs: Query<&nvf_play::RefVisual>, mut phys_load: ResMut<nvf_play::phys_load::PhysLoad>, memory: Option<Res<crate::memory_budget::MemoryBudget>>| {
+                 let first = start_shadows.is_none();
+                 let start = *start_shadows.get_or_insert((sky.shadows, sky.shadow_distance, sky.shadow_cascades, thin.ratio));
+                 if first {
+@@ -502,6 +502,15 @@
+                 }
+                 if acc.0 >= ft.every {
+                     info!("frame time: {:.2} ms mean, {:.1} ms slowest over {} frames; graphics: {}; sun shadows {}; sun at heading {:.0}, elevation {:.0}", acc.1 * 1e3 / acc.3.max(1) as f32, acc.2 * 1e3, acc.3, g.describe(), if sky.shadows { format!("to {:.0} in {} cascades", sky.shadow_distance, sky.shadow_cascades) } else { "off".into() }, sky.sun_heading(), sky.sun_elevation());
++                    // Test aid NVF_TEST_LOG_RSS=1: this process's footprint beside each
++                    // window's frame time, so a run's figures can be read against its
++                    // memory (memory_budget.rs; Apple reads proc_pid_rusage).
++                    if std::env::var("NVF_TEST_LOG_RSS").is_ok_and(|v| v.trim() == "1") {
++                        match memory.as_ref().and_then(|m| m.footprint_mb) {
++                            Some(mb) => info!("test aid NVF_TEST_LOG_RSS: footprint {mb} MB"),
++                            None => info!("test aid NVF_TEST_LOG_RSS: footprint not read"),
++                        }
++                    }
+                     // The GPU's time in the passes that cost the most (ms, about the last
+                     // second's average).
+                     let mut passes: Vec<(String, f64)> = store

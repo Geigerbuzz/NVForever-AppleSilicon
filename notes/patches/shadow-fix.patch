@@ -1,0 +1,107 @@
+Subject: [PATCH] sun shadows: draw Performance's far cascade every fourth frame
+
+Performance mode draws both of its two cascades on every other frame
+(`PERFORMANCE_SCHEDULE`, [(2, 0), (2, 0)]). The two-cascade split merges two of Quality's
+three, so that one map holds almost every caster -- 874 of the mode's 891 at Goodsprings,
+[17, 874] -- and it was drawn twice as often as Quality draws its own far cascade (920 of
+1099, once in four frames).
+
+That is what the staggered schedule (#2063, a Quality-only change) left of Performance's
+margin, measured in this tree (docs/design/frame-rate-audit.md:1114-1136, RTX 4070,
+1280x800, Goodsprings):
+
+    Quality, every cascade every frame   5.78 ms
+    Quality, staggered                   5.42 ms
+    Performance                          5.12 ms      (-0.66 before #2063, -0.30 after)
+
+So the mode is still cheaper, by 0.30 ms -- 5.5 % of the shadow budget, not the 0.9 ms the
+preset arithmetic in reports/exp-quality-budget.md §5.1 counts for "Quality -> Performance".
+
+Fix: draw the far map every fourth frame, exactly as Quality does. The near cascade keeps
+its present cadence (every other frame), so near-field shadows do not change at all. Per
+frame that is 0.75 depth passes and 231 caster draws (17/2 + 891/4) against the present 1.0
+and 445 ((17 + 874)/2): fewer on both axes, so it cannot be slower, whatever the balance
+between the per-view term and the per-caster term the docs argue about
+(graphics-enhanced.md:804-826).
+
+The second hunk is diagnostic only: --sun-shadows=performance never said so in the log
+(set_performance, the only place that logs the mode, is not called at start-up -- the plugin
+inserts PerformanceShadows(true) directly), so such a run was identifiable only by
+"in 2 cascades" in the frame-time line. The logs that could have settled the 21.2 ms
+anomaly have been rotated away; this makes the next one self-identifying.
+
+Risk: the far cascade's moving shadows lag up to 4 frames instead of 2, in the band the
+2-cascade split covers from about 534 to 8,000 units. That is the cadence Quality already
+gives its far cascade; only the band 534..1847 gets worse than today's Performance. Visual
+sign-off needed, and screenshots against every-cascade-frames are the check #2063 used
+(frame-rate-audit.md:1123-1126: 0.26 % and 0.61 % of pixels over 24/255). [(1, 0), (4, 2)]
+instead of [(2, 0), (4, 2)] goes further -- the near cascade every frame, 240 draws and 1.25
+passes a frame -- at the cost of the near cascade's own shadow lagging a frame.
+The unit test is updated to match. Not compiled here: no build lane in this task.
+
+--- a/engine/nvforever/src/shadow_rate.rs
++++ b/engine/nvforever/src/shadow_rate.rs
+@@ -4,10 +4,12 @@
+ //! casts no sun shadows from the world at all, docs/spec-notes/world.md §6]
+ //!
+ //! Performance:
+-//! - **The sun's shadow maps are drawn every other frame** ([`hold_cascades`]). On the
+-//!   frames between, the lights keep the cascades of the frame that drew them, so the maps
+-//!   and the matrices they are read with still belong together, and the renderer is told
+-//!   to leave the maps alone (`bevy::pbr::HoldDirectionalShadowMaps`, a patched bevy_pbr:
++//! - **The sun's shadow maps are drawn less often than every frame** ([`hold_cascades`]):
++//!   the near cascade every other frame, the far one every fourth
++//!   ([`PERFORMANCE_SCHEDULE`]). On the frames between, the lights keep the cascades of the
++//!   frame that drew them, so the maps and the matrices they are read with still belong
++//!   together, and the renderer is told to leave the maps alone
++//!   (`bevy::pbr::HoldDirectionalShadowMaps`, a patched bevy_pbr:
+ //!   engine/vendor/README.md). The shadow of a moving thing then moves at half the frame
+ //!   rate, and on a fast turn the edge of the view can lie outside a held cascade for one
+ //!   frame (unshadowed).
+@@ -171,8 +173,15 @@
+ 
+ /// How often each cascade's map is drawn, nearest cascade first: `(n, phase)` draws it on
+ /// the frames where (frame + phase) is a multiple of n; a cascade past the list is drawn
+-/// every frame. With the switch on, both cascades every other frame, together.
+-pub const PERFORMANCE_SCHEDULE: [(u32, u32); 2] = [(2, 0), (2, 0)];
++/// every frame. With the switch on, the near cascade every other frame and the far one
++/// every fourth [2026-11-16: both were drawn together every other frame. The two-cascade
++/// split merges two of Quality's three, so the far map holds almost every caster (874 of
++/// 891 at Goodsprings, the near one [17], against Quality's [17, 162, 920]) and drawing it
++/// every second frame instead of every fourth is what the staggered schedule
++/// (`STAGGERED_SCHEDULE`, #2063) left of Performance's margin: 0.66 ms a frame before it,
++/// 0.30 after (docs/design/frame-rate-audit.md:1114-1136). The far map's cadence is now
++/// Quality's own, and the near one's is unchanged. See reports/exp-shadow-anomaly.md.]
++pub const PERFORMANCE_SCHEDULE: [(u32, u32); 2] = [(2, 0), (4, 2)];
+ /// With the switch off: the nearest cascade every frame, the middle one every other frame
+ /// and the farthest every fourth, on different frames, so at most two are drawn in one
+ /// frame (1.75 of 3 on average). The farthest holds most of the casters (about 1,150 of
+@@ -281,6 +290,14 @@
+ 
+ impl Plugin for ShadowRatePlugin {
+     fn build(&self, app: &mut App) {
++        // Which mode the run started in, so a log says it: the row's `set_performance` is
++        // the only place that logs the mode and is not called at start-up.
++        if self.performance {
++            info!(
++                "sun shadows: performance mode at start-up (schedule {:?}, trees cast near the camera only, no arms shade light)",
++                PERFORMANCE_SCHEDULE
++            );
++        }
+         app.insert_resource(PerformanceShadows(self.performance))
+             .insert_resource(CascadesBeforePerformance(self.performance.then_some(crate::sky::DEFAULT_SHADOW_CASCADES)))
+             .init_resource::<HoldDirectionalShadowMaps>()
+@@ -341,9 +358,10 @@
+ 
+     #[test]
+     fn the_schedules_hold_the_cascades_they_should() {
+-        // Performance: both cascades every other frame, together.
+-        let performance: Vec<u32> = (0..4).map(|f| held_mask(&PERFORMANCE_SCHEDULE, f, 2)).collect();
+-        assert_eq!(performance, [0, 0b11, 0, 0b11]);
++        // Performance: the near cascade every other frame, the far one every fourth (so
++        // the frames between hold everything: no shadow pass at all every other frame).
++        let performance: Vec<u32> = (0..8).map(|f| held_mask(&PERFORMANCE_SCHEDULE, f, 2)).collect();
++        assert_eq!(performance, [0b10, 0b11, 0, 0b11, 0b10, 0b11, 0, 0b11]);
+         // Staggered: the nearest every frame, the middle every other, the farthest every
+         // fourth, never both of the far two drawn in one frame.
+         let staggered: Vec<u32> = (0..4).map(|f| held_mask(&STAGGERED_SCHEDULE, f, 3)).collect();
