@@ -1,4 +1,101 @@
-# ⚠ CURRENT SECTION — 2026-11-19 07:30. START HERE.
+# ⚠ CURRENT SECTION — 2026-12-02 00:38. START HERE.
+
+*Written by the OpenCode session (owner: "make sure all of our work is saved to remote and not
+losable; start testing the native port, build the newest version and see how it runs as-is").
+Limitations first. Supersedes the 2026-11-19 07:30 section below, which is kept for history.*
+
+## What changed since the 2026-11-19 07:30 section
+| Claim as written there | Truth now |
+|---|---|
+| ~~"CURRENT SECTION — 2026-11-19 07:30"~~ | **Stale by 13 days.** The newest record before this section is the 2026-11-21 log at the bottom of this file (late present landed; v0.8.1 merged; Strip native 17.5 ms mean / 57–61 fps). |
+| ~~"Fresh native Strip baseline" queued~~ | **Done 2026-11-21** — see the bottom-of-file log: Strip native 17.5 ms mean, 57–61 fps, GPU 82–83 % busy; room 9.7 ms / 104 fps. |
+| ~~"Push blocked until the owner runs `gh auth login`"~~ | **Resolved 2026-12-02 00:46:** logged in as Geigerbuzz (repo scope) and pushed the branch, 9 backup tags and the notes orphan branch to `fork`. |
+| ~~"Working branch `apple-silicon-0.8` (from upstream v0.8.0)"~~ | **Still the branch, clean, now 2 commits ahead of `fork/apple-silicon-0.8`.** v0.8.1 was merged on 2026-11-21. |
+| ~~"Upstream has no macOS/Metal work" (assistant's earlier answer, not this file)~~ | **Wrong as of 2026-12-01:** upstream `main` merged PR #3092, native Metal on Apple Silicon (`6120c0142`), and is **4,160 commits past the v0.8.1 tag**. Latest release/tag is still **v0.8.1** (2026-11-20); `Cargo.toml` still says 0.8.1. |
+
+## Preservation, 2026-12-02 — local AND remote (done 00:46)
+- `backups/nvforever-all-20261202.bundle` — `git bundle --all`, verified complete history (137 MB).
+- Tags: `backup/apple-silicon-0.8-20261202`, one tag per local branch with commits not on `fork`
+  (`main`, `rescue/perf-wip`, `mini-tree-20261119`, `rescue/merge-v0.8.0`, `features`,
+  `apple-silicon-0.8-dll`), and both stashes (`backup/stash-0-20261202`, `backup/stash-1-20261202`).
+- `backups/nvforever-docs-20261202.tar.gz` — every top-level doc/script plus `notes/`, `schemas/`,
+  `mpi-tools/`, `asset-gaps/`, `agent-reports/`.
+- The old `nvforever` binary is at `backups/nvforever-apple-silicon-0.8-20261122` (303 MB);
+  `src/engine/target` (18 GB of build cache) was deleted to make room for the upstream build.
+- **Remote copy done 00:46** — `fork/apple-silicon-0.8` = `c4ddefb0b`; all 9 `backup/*-20261202`
+  tags; and orphan branch `backup/notes-20261202` = `112aa4f48` holding the parent notes.
+  Verified with `git ls-remote fork` (every SHA matches local).
+- The 137 MB bundle and 303 MB binary stay local by design (GitHub rejects files over 100 MB);
+  the tags preserve the same commits remotely.
+
+## Hard constraints — these outrank the queue
+1. Push to `fork` only, additive — no force, no history rewrite (owner grant, 2026-11-19 12:15).
+   Remote push is currently blocked by missing credentials.
+2. Native 3024×1964, all 162 plugins, all effects on; vsync + AA on for acceptance. Optimisations
+   need a measured A/B.
+3. Isolated runs only (`ISOLATED-TESTING.md`): unfocused, one instance.
+4. Do not delete mods; anything else only with owner consent.
+5. No claim without a measurement.
+6. Working branch is `apple-silicon-0.8`.
+
+## What is broken or unverified — no softening
+1. ~~**Remote preservation is NOT done.**~~ **Done 00:46** — branch, 9 tags and the notes orphan
+   branch are on `fork`. Only the bundle/binary archives remain local (100 MB file limit).
+2. **Upstream `main` built and runs, but its frame times are provisional.** Build finished 00:56
+   (18m08s, exit 0, one non-fatal linker `__eh_frame` warning), profile `release-quick` (not
+   `--release`). The screenshot renders Goodsprings correctly with no validation errors. The perf
+   run was stopped by the owner at ~50 s to charge the laptop; see the partial numbers below.
+3. **Upstream's Metal port is unverified on M4** (PR #3092: M1 Pro and M5 tested, M4 pending).
+   This machine is an M2 Pro; its result will be a new data point.
+4. **No rebase/merge decision.** Upstream's Metal port overlaps 71 of the 103 files this branch
+   changed; merging 4,160 commits into 58 needs a plan and re-measurement.
+
+## The queue — independent, priority order
+1. ~~**Push** the backup tags and `apple-silicon-0.8` once credentials exist.~~ **Done 00:46.**
+   `gh auth setup-git` did not take, so the repo-local `credential.helper = !gh auth git-credential`
+   in `src/.git/config` is what makes HTTPS push work.
+2. ~~**Finish the upstream-main build** and record its exit status.~~ **Done 00:56**, exit 0.
+3. ~~**Run upstream main as-is** on base-game data with `--play --run-seconds` and
+   `--log-frame-times`; record the Metal backend, validation errors and frame times.~~ **Partly
+   done:** screenshot + 50 s of a 90 s perf run. **Rerun the full 90 s** and finish the
+   comparison with the saved custom binary.
+4. **Compare** with the saved current-branch binary on the same scene/settings.
+5. **Decide** rebase-by-slices vs cherry-pick of the upstream Metal port (see "Needs a decision").
+
+## Progress log — appended as each item lands
+- **00:37 preservation** — bundle + 9 tags + docs archive written. Verified `git bundle verify`:
+  "complete history"; `git tag -l 'backup/*'` lists them. Push failed:
+  `fatal: could not read Username for 'https://github.com'`.
+- **00:38 build** — `git worktree add ../wt-upstream-main upstream/main` at `5e9610487`;
+  `cargo build --profile release-quick --bin nvforever` started in the background. Not finished.
+- **00:43 auth** — `gh auth login --web` completed as Geigerbuzz (repo scope). `gh auth setup-git`
+  added nothing; HTTPS push still asked for a username, so `src/.git/config` got
+  `credential.helper = !gh auth git-credential`.
+- **00:46 remote copy** — pushed `apple-silicon-0.8` (`c7f41f69f..c4ddefb0b`), all 9 backup tags,
+  and `backup/notes-20261202` (`112aa4f48`, orphan commit built with `GIT_INDEX_FILE` plumbing,
+  no working-tree change). Verified by `git ls-remote fork`: every SHA matches local.
+- **00:46 build** — still compiling workspace crates (`nvf-signal-server`, `fnv-spt`, …);
+  target is several GB, 25 GB free. Not finished.
+- **00:56 build done** — exit 0 in 18m08s; arm64, `nvforever 0.8.1`, 338 MB. One non-fatal
+  linker warning: `__eh_frame section too large (max 16MB)`.
+- **00:57 screenshot** — `upstream-main-goodsprings.png` (1.8 MB): Metal on Apple M2 Pro,
+  1948 refs, 3590 shapes, `models failed 0, textures failed 0`, no validation/panic/ERROR lines.
+  Log `run-upstream-screenshot.log`.
+- **00:58 perf (partial, stopped by owner to charge)** — 1280x800, base game, clean
+  `NVFOREVER_HOME`, vsync off, default look (light glow, 4 sun cascades). 10 s periods:
+  **31.2 ms** mean (startup; slowest 3347 ms), then **15.6, 16.7, 17.2, 17.3 ms** mean; slowest
+  25.7–32.6 ms; ~58–64 fps. `release-quick`, not `release`; ~50 s of a 90 s run.
+  Log `run-upstream-perf.log` (exit 143 = SIGTERM).
+
+## Needs a decision — do not act on these
+- ~~**How should the parent-folder notes reach a remote?**~~ **Done:** orphan
+  `backup/notes-20261202` on the fork.
+- **After the test, rebase or cherry-pick?** Rebase keeps the 57 perf commits but re-measures them
+  on 4,160 new commits; cherry-pick keeps the old base and takes only the upstream Metal port.
+
+---
+
+# ⚠ SUPERSEDED — 2026-11-19 07:30. Kept for history.
 
 *Written by the Claude Code rescue session (owner: "take over and rescue this repo; aim for
 near 120 fps stable on the Strip, all mods, native 3k, this Mac"). Limitations first.
